@@ -34,7 +34,8 @@ measures for the configured duration, drains, samples the final resource state,
 and kills the complete process tree in a `finally` path. A run directory is
 created with exclusive file creation and is never overwritten.
 
-`quick` is a correctness/regression smoke with a 2-second warm-up. `standard`
+`quick` is a correctness/regression smoke with a 5-second warm-up, 5-second
+measurement and three repetitions. `standard`
 uses a 10-second warm-up, 30-second measurement and five repetitions for its
 HTTP workloads. The CLI override units are milliseconds
 (`--duration 30000 --warmup 10000`). `stress` increases closed-loop concurrency

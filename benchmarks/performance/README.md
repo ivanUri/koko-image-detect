@@ -32,7 +32,7 @@ Useful options are `--framework`, `--workload`, `--profile`, `--concurrency`,
 silently promotes a baseline. `--output` must name a new directory.
 
 The adapter directory contains pinned, machine-readable manifests for KokoW,
-http.zig, Tokamak, zzz, Zinc, Jetzig and Zap. Runnable manifests carry a
+http.zig, Jetzig, Tokamak, zzz, Zinc, Baz and Zap. Runnable manifests carry a
 structured build/runtime contract: working directory, argument arrays, binary,
 `{port}` runtime argument, readiness probe, worker budget, resource limits and
 cleanup policy. The runner uses that contract for every framework; it has no
@@ -42,6 +42,11 @@ The runner reads each manifest and preserves `NOT_RUN`, `BLOCKED` and
 `NOT_SUPPORTED` separately. No cross-framework number is reported until each
 run has a successful build, complete loopback contract validation, valid
 checksums and a repeatable compatible matrix.
+
+Baz is runnable on Windows with its required Zig 0.17.1 `ReleaseSafe` mode;
+its results remain descriptive rather than directly rankable with the
+`ReleaseFast` adapters. Baz's catch-all wildcard route is recorded as
+`NOT_SUPPORTED`, with no substitute route or fabricated score.
 
 Results are immutable run directories under `results/` and are ignored by Git.
 Each run contains the exact effective configuration, environment fingerprint,

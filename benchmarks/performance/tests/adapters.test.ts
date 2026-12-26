@@ -11,7 +11,7 @@ const expectedRoutes = new Set(contract.routes.map(route => route.path));
 test("adapter manifests are pinned and contract-shaped", () => {
   assert.equal(contract.version, 4);
   const directories = readdirSync(adapterRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  assert.deepEqual(directories, ["httpz", "jetzig", "kokow", "tokamak", "zap", "zinc", "zzz"]);
+  assert.deepEqual(directories, ["baz", "httpz", "jetzig", "kokow", "tokamak", "zap", "zinc", "zzz"]);
   for (const id of directories) {
     const path = join(adapterRoot, id, "adapter.json");
     assert.ok(existsSync(path), `${id} must have adapter.json`);

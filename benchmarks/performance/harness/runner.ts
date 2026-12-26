@@ -192,6 +192,7 @@ async function runMeasurement(processPort: number, workload: Workload, input: Bu
   let requestsAttempted = 0;
   let requestsCompleted = 0;
   let successful = 0;
+  let successfulBytes = 0;
   let failed = 0;
   let cancelled = 0;
   let httpErrors = 0;
@@ -243,6 +244,7 @@ async function runMeasurement(processPort: number, workload: Workload, input: Bu
       if (validationFailures.length > 256) validationFailures.shift();
     } else {
       successful++;
+      successfulBytes += result.reply.body.length;
       latency.add(result.reply.elapsedMs);
       if (result.reply.firstByteMs !== null) firstByteLatency.add(result.reply.firstByteMs);
       chunkCount.add(result.reply.chunkCount);
@@ -319,6 +321,12 @@ async function runMeasurement(processPort: number, workload: Workload, input: Bu
     cancelled,
     pending,
     completed: successful,
+    requestsPerSecond: successful / (elapsedMs / 1000),
+    successfulRequests: successful,
+    failedRequests: failed,
+    cancelledRequests: cancelled,
+    pendingRequests: pending,
+    throughputBytesPerSecond: successfulBytes / (elapsedMs / 1000),
     httpErrors,
     unexpectedHttpErrors,
     transportErrors,
@@ -326,6 +334,8 @@ async function runMeasurement(processPort: number, workload: Workload, input: Bu
     validationFailures,
     errorMessages,
     errorRate: failed / requestsForRate,
+    timeoutRate: timeoutErrors / requestsForRate,
+    httpErrorRate: httpErrors / requestsForRate,
     throughputPerSecond: successful / (elapsedMs / 1000),
     latencyMs: latency.summary(),
     firstByteLatencyMs: firstByteLatency.summary(),
@@ -363,6 +373,9 @@ async function runMeasurement(processPort: number, workload: Workload, input: Bu
     offeredRatePerSecond: scheduledArrivals / Math.max(0.001, elapsedMs / 1000),
     actualArrivalRatePerSecond: actualArrivals / Math.max(0.001, elapsedMs / 1000),
     mode: config.mode ?? "closed",
+    cpuTimePerRequestMs: "NOT_MEASURED",
+    allocationCount: "NOT_MEASURED",
+    memoryPerIdleConnectionBytes: "NOT_MEASURED",
   };
 }
 
@@ -482,6 +495,7 @@ async function main() {
   const baseline = option("--baseline") ?? (process.argv.includes("--compare-latest") ? latestRun() : undefined);
   const requestedWorkloads = option("--workload")?.split(",") ?? config.workloads;
   const selectedWorkloads = requestedWorkloads.map(findWorkload).filter((workload): workload is Workload => workload !== undefined);
+  const adapterManifest = readAdapterManifest(framework);
   const concurrency = option("--concurrency") ? [numberOption("--concurrency", 1)] : config.concurrency;
   const payloadSizes = option("--payload") ? [numberOption("--payload", 128)] : config.payloadBytes;
   const effectiveConfig: Config = {
@@ -492,7 +506,7 @@ async function main() {
     durationMs: option("--duration") ? numberOption("--duration", config.durationMs) : config.durationMs,
     warmupMs: option("--warmup") ? numberOption("--warmup", config.warmupMs) : config.warmupMs,
     repeats: option("--repeats") ? numberOption("--repeats", config.repeats) : config.repeats,
-    optimize: option("--optimize", config.optimize)!,
+    optimize: option("--optimize", adapterManifest?.toolchain.optimization ?? config.optimize)!,
     monitoring: option("--monitoring", config.monitoring ?? "on") as "on" | "off",
     mode: option("--mode", config.mode ?? "closed") as "closed" | "open",
     offeredRatePerSecond: decimalOption("--rate", config.offeredRatePerSecond),
@@ -503,7 +517,6 @@ async function main() {
   const rawRows: any[] = [];
   const resources: ResourceSample[] = [];
   let buildError: string | undefined;
-  const adapterManifest = readAdapterManifest(framework);
   const adapter = adapterManifest && adapterManifest.execution && adapterPlatformSupported(adapterManifest) && !["BLOCKED", "NOT_SUPPORTED"].includes(adapterManifest.status)
     ? (() => { try { return buildAdapter(root, adapterManifest, effectiveConfig.optimize); } catch (error) { buildError = error instanceof Error ? error.message : String(error); return undefined; } })()
     : undefined;
@@ -544,6 +557,24 @@ async function main() {
     manifest.reason = "Requested profile exceeds its configured safety limits";
   } else {
     for (const baseWorkload of selectedWorkloads) for (const workload of workloadVariants(baseWorkload)) for (const payloadSize of payloadSizes) for (let repeat = 1; repeat <= effectiveConfig.repeats; repeat++) {
+      if (adapterManifest.contract.unsupportedWorkloads.includes(baseWorkload.id)) {
+        for (const requested of concurrency) rawRows.push({
+          workload: workload.id,
+          workloadVariant: workload.variantId ?? "default",
+          category: workload.category,
+          repeat,
+          payloadBytes: payloadSize,
+          requestedConcurrency: requested,
+          status: "NOT_SUPPORTED",
+          reason: `Adapter ${framework} declares ${baseWorkload.id} as unsupported`,
+          successful: null,
+          failed: null,
+          cancelled: null,
+          pending: null,
+          outcomeInvariant: true,
+        });
+        continue;
+      }
       try {
         const scenario = await runScenario(workload, effectiveConfig, payloadSize, repeat, concurrency, adapter);
         rawRows.push(...scenario.observations.map(row => ({ ...row, stderr: scenario.stderr, stop: scenario.stop })));
@@ -579,9 +610,13 @@ async function main() {
       sampleCount: resources.length,
       peakRssBytes: rssValues.length ? Math.max(...rssValues) : "NOT_MEASURED",
       minimumRssBytes: rssValues.length ? Math.min(...rssValues) : "NOT_MEASURED",
+      averageRssBytes: rssValues.length ? rssValues.reduce((sum, value) => sum + value, 0) / rssValues.length : "NOT_MEASURED",
       cpuSampleCount: cpuValues.length,
       peakCpuPercent: cpuValues.length ? Math.max(...cpuValues) : "NOT_MEASURED",
       meanCpuPercent: cpuValues.length ? cpuValues.reduce((sum, value) => sum + value, 0) / cpuValues.length : "NOT_MEASURED",
+      threadCount: "NOT_MEASURED",
+      contextSwitches: "NOT_MEASURED",
+      allocationCount: "NOT_MEASURED",
       monitorStopOverheadMs: rawRows.length ? Math.max(...rawRows.map(row => row.monitorOverheadMs).filter((value): value is number => typeof value === "number" && Number.isFinite(value)), 0) : "NOT_MEASURED",
     },
     startupSummary: {
@@ -592,8 +627,12 @@ async function main() {
     },
     generatedAt: new Date().toISOString(),
   };
-  const hasRequestFailure = rawRows.some(row => (row.successful ?? row.completed ?? 0) === 0 || row.transportErrors > 0 || row.timeoutErrors > 0 || row.unexpectedHttpErrors > 0 || row.validationFailures?.length);
+  const hasRequestFailure = rawRows.some(row => row.status !== "NOT_SUPPORTED" && ((row.successful ?? row.completed ?? 0) === 0 || row.transportErrors > 0 || row.timeoutErrors > 0 || row.unexpectedHttpErrors > 0 || row.validationFailures?.length));
   if (["PASS", "INCONCLUSIVE"].includes(manifest.status) && hasRequestFailure) manifest.status = summary.status = "FAIL";
+  else if (manifest.status === "PASS" && rawRows.some(row => row.status === "NOT_SUPPORTED")) {
+    manifest.status = summary.status = "NOT_SUPPORTED";
+    manifest.reason = "One or more selected workloads are declared unsupported by the adapter; no substitute implementation was benchmarked.";
+  }
   else if (manifest.status === "PASS" && rawRows.some(row => row.loadGeneratorCpuSaturated)) {
     manifest.status = summary.status = "INCONCLUSIVE";
     manifest.reason = "Load generator CPU saturation exceeded the configured measurement budget";
