@@ -161,6 +161,12 @@ pub const Options = struct {
     max_connections: ?usize = null,
     observability: ?*observability.Hooks = null,
     health: ?*health.State = null,
+    /// Ports tried in turn, starting at the requested one, while a port is in
+    /// use or refused. `1` fails on the first (ADR-0076).
+    port_attempts: u16 = 1,
+    /// Called once with the bound address, before the first connection is
+    /// accepted.
+    on_listening: ?*const fn (std.Io.net.IpAddress) void = null,
 
     pub fn fromConfig(config: core_config.Config) Options {
         return .{
@@ -187,6 +193,7 @@ pub const Options = struct {
         if (self.max_workers == 0) return error.InvalidWorkerLimit;
         if (self.connection_threads == 0) return error.InvalidConnectionThreadLimit;
         if (self.queue_capacity == 0) return error.InvalidQueueLimit;
+        if (self.port_attempts == 0) return error.InvalidPortAttempts;
         if (self.max_requests_per_connection) |limit| if (limit == 0) return error.InvalidRequestLimit;
         const max_ms = std.math.maxInt(u64) / std.time.ns_per_ms;
         if (self.request_timeout_ms) |timeout| if (timeout == 0 or timeout > max_ms) return error.InvalidReadTimeout;
@@ -815,6 +822,26 @@ fn logListenFailure(address: std.Io.net.IpAddress, err: anyerror) void {
     if (builtin.is_test) std.log.debug(format, .{ address, @errorName(err), hint }) else std.log.err(format, .{ address, @errorName(err), hint });
 }
 
+/// Opens the requested port, or the next free one within `attempts`. The error
+/// returned after the last attempt is that attempt's.
+fn listenFrom(address: std.Io.net.IpAddress, backlog: u31, attempts: u16) listening.Error!std.Io.net.Server {
+    var candidate = address;
+    var remaining = attempts;
+    while (true) {
+        return listening.listenWithBacklog(candidate, backlog) catch |err| {
+            // Windows answers AccessDenied for reserved and some taken ports.
+            const taken = err == error.AddressInUse or err == error.AccessDenied;
+            const port = candidate.getPort();
+            remaining -= 1;
+            if (!taken or remaining == 0 or port == 0 or port == std.math.maxInt(u16)) return err;
+            candidate.setPort(port + 1);
+            const format = "port {d} is not available, trying {d}";
+            if (builtin.is_test) std.log.debug(format, .{ port, port + 1 }) else std.log.warn(format, .{ port, port + 1 });
+            continue;
+        };
+    }
+}
+
 fn listenerBacklog(options: Options) u31 {
     // The accept loop owns the pending connection budget separately from the
     // worker pool. Cover both active connection threads and tasks waiting in
@@ -859,7 +886,7 @@ pub fn serveWithShutdown(
 ) !void {
     try options.validate();
     if (options.health) |state| state.markStarting();
-    var listener = listening.listenWithBacklog(address, listenerBacklog(options)) catch |err| {
+    var listener = listenFrom(address, listenerBacklog(options), options.port_attempts) catch |err| {
         if (options.health) |state| state.markFailed();
         logListenFailure(address, err);
         return err;
@@ -895,6 +922,7 @@ pub fn serveWithShutdown(
     // Declared before the drain so it outlives every user of the parker.
     defer if (idle) |waiting| waiting.deinit();
     if (options.health) |state| state.markReady();
+    if (options.on_listening) |announce| announce(listener.socket.address);
     defer {
         if (options.health) |state| state.markDraining();
         if (shutdown) |controller| controller.requested.store(true, .release);
@@ -1037,6 +1065,21 @@ test "runtime server validates options and dispatches through an interface" {
     try handleOne(dispatcher, std.testing.allocator, &reader, &output.writer, .{});
     try std.testing.expect(std.mem.find(u8, output.written(), "200 OK") != null);
     try std.testing.expectError(error.InvalidWorkerLimit, (Options{ .max_workers = 0 }).validate());
+}
+
+test "a taken port moves to the next free one only when allowed" {
+    const io = std.testing.io;
+    var first = try listening.listen(.{ .ip4 = .loopback(0) });
+    defer listening.close(io, &first);
+    const taken = first.socket.address;
+    if (listenFrom(taken, 1, 1)) |value| {
+        var shared = value;
+        listening.close(io, &shared);
+        return error.PortWasShared;
+    } else |err| try std.testing.expect(err == error.AddressInUse or err == error.AccessDenied);
+    var next = try listenFrom(taken, 1, 32);
+    defer listening.close(io, &next);
+    try std.testing.expect(next.socket.address.getPort() > taken.getPort());
 }
 
 test "listener backlog covers connection threads and queued admission" {

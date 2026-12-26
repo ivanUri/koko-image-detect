@@ -1735,3 +1735,16 @@ Zig 0.17.1, Windows x64, ADR-0075.
 | `zig build compile-fail` | PASS: 8 templates |
 | `node scripts/architecture.ts` | PASS |
 | `node scripts/smoke.ts` | PASS: 7/7 |
+
+### Listener port fallback - 2026-12-26
+
+Zig 0.17.1, Windows x64, ADR-0076.
+
+| Check | Result |
+|---|---|
+| `zig build test` | PASS in Debug; ReleaseSafe 172-test binary PASS 172/172 |
+| `zig build fmt` | PASS |
+| `zig build compile-fail` | PASS: 8 templates |
+| `node scripts/architecture.ts` | PASS |
+| `node scripts/smoke.ts` | PASS: 7/7 |
+| repeated test binaries, ReleaseSafe | FAIL is retained: `cancel wakes a write that is already pending` (`src/runtime/socket.zig`, unchanged here) failed intermittently, 3 of 90 binary runs |

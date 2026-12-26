@@ -15,6 +15,8 @@ here under **Changed**.
 
 ### Changed
 
+- Added `server.Options.port_attempts` and `on_listening` for optional port
+  fallback and announcing the bound address (ADR-0076).
 - `web.assets.handler` computes each ETag once instead of on every request, and
   no longer needs a raised branch quota for larger manifests (ADR-0075).
 - Added `web.assets.Store` for gzip, ETags and versioned immutable URLs on files

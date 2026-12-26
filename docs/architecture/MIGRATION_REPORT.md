@@ -468,3 +468,8 @@ clients throughput was within 8% of before; one client alone was 9-16% slower.
 ADR-0075 adds `web.assets.Store` and `web.assets.version`, and makes
 `assets.handler` compute each digest once. Ownership stays inside the web
 module; no dependency edge changed.
+
+## Listener port fallback - 2026-12-26
+
+ADR-0076 adds `port_attempts` and `on_listening` to `server.Options`. Both
+default to the previous behavior. No dependency edge changed.
