@@ -418,27 +418,35 @@ fn handleRequest(
     if (declared > 0 and !req.head.method.requestHasBody())
         return writeErrorAndClose(&req, .bad_request, "Body unsupported for method", options);
 
-    // The head is backed by std.http's transport buffer. Copy target and
-    // headers into the request arena before reading a body, because body reads
-    // may invalidate that buffer. The arena is owned by this request only.
-    const target = try a.dupe(u8, req.head.target);
-    var headers: std.ArrayList(http.Header) = .empty;
+    // The head is backed by std.http's transport buffer. Body reads may
+    // invalidate that buffer, so body-bearing requests still copy target and
+    // header bytes into the request arena. For the overwhelmingly common
+    // bodyless request, keep those bytes borrowed and avoid the per-request
+    // target/header allocations entirely.
+    const body_follows = declared > 0 or req.head.transfer_encoding == .chunked;
+    const target = if (body_follows) try a.dupe(u8, req.head.target) else req.head.target;
+    var header_storage: [max_headers]http.Header = undefined;
+    var request_header_count: usize = 0;
     var host_count: usize = 0;
     var cursor = req.iterateHeaders();
     while (cursor.next()) |header| {
-        if (headers.items.len == options.max_headers) return writeErrorAndClose(&req, .request_header_fields_too_large, "Too many headers", options);
+        if (request_header_count == options.max_headers) return writeErrorAndClose(&req, .request_header_fields_too_large, "Too many headers", options);
         if (!http.isToken(header.name) or !http.isHeaderValue(header.value))
             return writeErrorAndClose(&req, .bad_request, "Invalid header", options);
         if (std.ascii.eqlIgnoreCase(header.name, "host")) {
             host_count += 1;
             if (host_count > 1 or header.value.len == 0) return writeErrorAndClose(&req, .bad_request, "Invalid host", options);
         }
-        try headers.append(a, .{ .name = try a.dupe(u8, header.name), .value = try a.dupe(u8, header.value) });
+        header_storage[request_header_count] = .{
+            .name = if (body_follows) try a.dupe(u8, header.name) else header.name,
+            .value = if (body_follows) try a.dupe(u8, header.value) else header.value,
+        };
+        request_header_count += 1;
     }
     if (req.head.version == .@"HTTP/1.1" and host_count != 1)
         return writeErrorAndClose(&req, .bad_request, "Host required", options);
 
-    var request = http.Request.init(req.head.method, target, headers.items, "") catch
+    var request = http.Request.init(req.head.method, target, header_storage[0..request_header_count], "") catch
         return writeErrorAndClose(&req, .bad_request, "Invalid request target", options);
     const handshake = http.websocket.parse(request, req.head.version == .@"HTTP/1.1", declared != 0 or req.head.transfer_encoding != .none or req.head.expect != null) catch |err| {
         if (err == error.UnsupportedVersion) {

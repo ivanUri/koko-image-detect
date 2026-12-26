@@ -113,6 +113,14 @@ pub const App = struct {
 
     fn resolve(self: App, method: http.Method, path: []const u8) ?Match {
         if (self.index) |index| {
+            // For small applications, the already-sorted linear walk is
+            // cheaper than hashing every path. Use the exact-route table once
+            // the route set is large enough for the lookup to amortize.
+            if (self.routes.len >= 32) {
+                if (index.exactRoute(method, path)) |route_index| {
+                    return .{ .route = self.routes[route_index], .params = .{}, .score = 0 };
+                }
+            }
             for (index.order) |route_index| {
                 const route = self.routes[route_index];
                 if (route.method != method) continue;
@@ -120,7 +128,12 @@ pub const App = struct {
                 return .{
                     .route = route,
                     .params = matched,
-                    .score = routing.specificity(route.pattern) catch unreachable,
+                    // RouteIndex is sorted by descending specificity, so the
+                    // first matching route is already the winner. Recomputing
+                    // the pattern score here made every request rescan its
+                    // route pattern even though build() had already done that
+                    // work.
+                    .score = 0,
                 };
             }
             return null;
@@ -274,10 +287,19 @@ pub const App = struct {
         request_deadline: ?*const deadline.Deadline,
         io: ?std.Io,
     ) http.Response {
-        const decoded_path_buffer = allocator.alloc(u8, request.path.len) catch
-            return http.Response.text("Internal server error").withStatus(.internal_server_error);
-        const decoded_path = routing.decodePath(request.path, decoded_path_buffer) catch
-            return http.Response.text("Invalid path").withStatus(.bad_request);
+        // The transport has already validated the target grammar. The common
+        // case contains no percent escapes, so it is safe to route against the
+        // borrowed path directly and avoid one arena allocation plus a full
+        // path copy on every request. Percent-escaped paths still go through
+        // the canonical decoder to preserve the routing contract.
+        const decoded_path = if (std.mem.indexOfScalar(u8, request.path, '%') == null)
+            request.path
+        else blk: {
+            const decoded_path_buffer = allocator.alloc(u8, request.path.len) catch
+                return http.Response.text("Internal server error").withStatus(.internal_server_error);
+            break :blk routing.decodePath(request.path, decoded_path_buffer) catch
+                return http.Response.text("Invalid path").withStatus(.bad_request);
+        };
         var routed_request = request;
         routed_request.path = decoded_path;
         if (routed_request.method == .OPTIONS) {
