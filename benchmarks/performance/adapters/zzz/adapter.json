@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "zzz",
   "displayName": "zzz",
-  "status": "IMPLEMENTED_PENDING_VERIFICATION",
+  "status": "BLOCKED",
   "upstream": { "repository": "https://github.com/tardy-org/zzz", "ref": "main", "commit": "13f604f3cecf9bc578db669fd8bbd1493931d8f9" },
-  "toolchain": { "zig": "0.17.1", "platforms": ["linux", "macos", "windows"], "optimization": "ReleaseSafe", "notes": "The pinned upstream source reaches Tardy coroutine code that rejects ReleaseFast on Zig 0.17.1; this adapter is measured in ReleaseSafe and is descriptive only against ReleaseFast frameworks." },
+  "toolchain": { "zig": "0.17.1", "platforms": ["linux", "macos"], "optimization": "ReleaseSafe", "notes": "The pinned upstream source builds with ReleaseSafe but panics in Tardy's Windows socket syscall at runtime; no Windows benchmark is valid. ReleaseSafe remains descriptive only against ReleaseFast frameworks." },
   "artifacts": { "buildFile": "build.zig", "sourceFile": "server.zig", "binary": "zig-out/bin/zzz-perf-server" },
   "commands": { "build": "zig build -Doptimize=ReleaseSafe", "run": "zig-out/bin/zzz-perf-server <port>", "verify": "zig build -Doptimize=ReleaseSafe" },
   "contract": { "workloadContractVersion": 4, "routes": ["/health", "/plaintext", "/empty", "/headers", "/json", "/echo", "/does-not-exist", "/route/:id", "/wild/*path", "/query", "/render", "/render/dynamic", "/render/size/:bytes", "/static", "/stream", "/stream/dynamic"], "unsupportedWorkloads": ["streaming.template", "streaming.dynamic"], "notes": "The pinned source has no incremental response API; streaming workloads are explicitly not supported. No result is comparable while ReleaseFast is blocked." },
-  "evidence": { "state": "NOT_RUN", "command": "zig build -Doptimize=ReleaseSafe", "result": "Build probe passed on Windows x64; full Performance Lab verification is pending.", "platform": "Windows x64 / Zig 0.17.1", "verifiedAt": "2026-12-27", "notes": "ReleaseFast remains blocked by the pinned Tardy dependency. ReleaseSafe numbers must not be ranked directly against ReleaseFast adapters." },
+  "evidence": { "state": "BLOCKED", "command": "zig build -Doptimize=ReleaseSafe; runner --profile quick --framework zzz", "result": "Build passed, but runtime panics while creating a Windows socket in tardy/src/aio/syscall.zig:131; all 66 supported scenarios failed during startup.", "platform": "Windows x64 / Zig 0.17.1", "verifiedAt": "2026-12-27", "notes": "No benchmark number generated. ReleaseFast also remains blocked by the pinned Tardy dependency." },
   "execution": { "workingDirectory": "benchmarks/performance/adapters/zzz", "build": { "program": "zig", "args": ["build", "-Doptimize={optimize}"], "timeoutMs": 300000 }, "binary": "zig-out/bin/zzz-perf-server", "runtimeArgs": ["{port}"], "readiness": { "kind": "tcp", "host": "127.0.0.1", "timeoutMs": 15000 }, "workers": { "count": 8, "queueCapacity": 256 }, "resourceLimits": { "maxRssBytes": 1073741824, "shutdownTimeoutMs": 5000 }, "cleanup": { "killTree": true, "timeoutMs": 5000, "portReleaseTimeoutMs": 5000 } }
 }
