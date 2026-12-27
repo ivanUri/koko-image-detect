@@ -36,8 +36,9 @@ http.zig, Jetzig, Tokamak, zzz, Zinc, Baz and Zap. Runnable manifests carry a
 structured build/runtime contract: working directory, argument arrays, binary,
 `{port}` runtime argument, readiness probe, worker budget, resource limits and
 cleanup policy. The runner uses that contract for every framework; it has no
-KokoW-only measurement branch. zzz and Zinc retain source packs with explicit
-platform/toolchain blockers; Jetzig and Zap are recorded as blocked candidates.
+KokoW-only measurement branch. zzz and Zinc have macOS/Linux source packs but
+their current macOS runs fail contract or resource gates; Jetzig and Zap remain
+blocked candidates.
 The runner reads each manifest and preserves `NOT_RUN`, `BLOCKED` and
 `NOT_SUPPORTED` separately. No cross-framework number is reported until each
 run has a successful build, complete loopback contract validation, valid

@@ -26,7 +26,7 @@ test("adapter manifests are pinned and contract-shaped", () => {
       assert.deepEqual(new Set(manifest.contract.routes), expectedRoutes, `${id} route contract`);
     }
     assert.ok(["IMPLEMENTED", "IMPLEMENTED_PENDING_VERIFICATION", "BLOCKED", "NOT_SUPPORTED"].includes(manifest.status), id);
-    assert.ok(["VERIFIED", "NOT_RUN", "BLOCKED"].includes(manifest.evidence.state), id);
+    assert.ok(["VERIFIED", "NOT_RUN", "BLOCKED", "FAILED"].includes(manifest.evidence.state), id);
     assert.equal(typeof manifest.commands.build, "string", id);
     assert.equal(typeof manifest.commands.run, "string", id);
     assert.equal(typeof manifest.commands.verify, "string", id);

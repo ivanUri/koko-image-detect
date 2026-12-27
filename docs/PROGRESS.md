@@ -1091,6 +1091,23 @@ the manifests and distinguishes `NOT_RUN`, `BLOCKED` and `NOT_SUPPORTED`.
 | `zig build -Doptimize=Debug` in `adapters/zinc` | BLOCKED: upstream Windows IOCP/API compatibility gap |
 | `node --experimental-strip-types --test benchmarks/performance/tests/*.test.ts` | PASS: 13/13 tests |
 
+### macOS third-party adapter verification - 2026-12-27
+
+The Windows-specific socket blockers were rechecked on macOS ARM64 with Zig
+0.17.1. Zinc and zzz both build and pass a `/health` plus `/echo` smoke, but
+neither satisfies the full workload contract yet. The macOS evidence remains
+descriptive and is not promoted to a verified cross-framework ranking.
+
+| Command / run | Result |
+|---|---|
+| `zig build -Doptimize=ReleaseFast` in `adapters/zinc` | PASS: native macOS arm64 build |
+| Zinc health/echo smoke | PASS: `/health` and POST `/echo` returned valid responses |
+| `node benchmarks/performance/harness/runner.ts --profile quick --framework zinc --max-load-cpu 500` | FAIL: 57 pass, 6 fail (`echo.chunked` and `not-found` content type), 9 `NOT_SUPPORTED`; peak RSS 1,156,071,424 bytes |
+| `zig build -Doptimize=ReleaseSafe` in `adapters/zzz` | PASS: native macOS arm64 build; Tardy selected kqueue |
+| zzz health/echo smoke | PASS: `/health` and POST `/echo` returned valid responses |
+| `node benchmarks/performance/harness/runner.ts --profile quick --framework zzz --max-load-cpu 500` | FAIL: 27 pass, 36 fail, 9 `NOT_SUPPORTED`; query path segfaulted in `std/hash_map.zig`, peak RSS 1,529,856,000 bytes |
+| `jetzig` / `zap` | NOT_RUN: Jetzig has no pinned generated application adapter and requires Zig nightly; Zap is archived and has no runnable adapter |
+
 ## Audit final verification checkpoint - 2026-12-22
 
 The framework audit changes are verified locally on Windows x64 with Zig

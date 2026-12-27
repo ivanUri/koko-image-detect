@@ -17,7 +17,7 @@ export type AdapterManifest = {
   artifacts?: { buildFile?: string | null; sourceFile?: string | null; binary?: string | null };
   commands: { build: string; run: string; verify: string };
   contract: { workloadContractVersion: number; routes: string[]; unsupportedWorkloads: string[]; notes?: string };
-  evidence: { state: "VERIFIED" | "NOT_RUN" | "BLOCKED"; command: string; result: string; platform?: string; verifiedAt?: string | null; notes?: string };
+  evidence: { state: "VERIFIED" | "NOT_RUN" | "BLOCKED" | "FAILED"; command: string; result: string; platform?: string; verifiedAt?: string | null; notes?: string };
   execution?: AdapterExecutionSpec | null;
 };
 

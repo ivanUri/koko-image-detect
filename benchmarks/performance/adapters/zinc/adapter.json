@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "zinc",
   "displayName": "Zinc",
-  "status": "BLOCKED",
+  "status": "IMPLEMENTED_PENDING_VERIFICATION",
   "upstream": { "repository": "https://github.com/zon-dev/zinc", "ref": "main", "commit": "58acaa3295c80039d5f3c8845ec4667cf6e7c9d4" },
-  "toolchain": { "zig": "0.17.1", "platforms": ["linux", "macos"], "optimization": "ReleaseFast", "notes": "The upstream README states Windows IOCP is planned. This adapter cannot be measured on the current Windows host until that transport exists." },
+  "toolchain": { "zig": "0.17.1", "platforms": ["linux", "macos"], "optimization": "ReleaseFast", "notes": "Zinc's native transport is available on macOS/Linux; Windows IOCP remains planned. This adapter is being verified on macOS arm64." },
   "artifacts": { "buildFile": "build.zig", "sourceFile": "server.zig", "binary": "zig-out/bin/zinc-perf-server" },
   "commands": { "build": "zig build -Doptimize=ReleaseFast", "run": "zig-out/bin/zinc-perf-server <port>", "verify": "zig build -Doptimize=ReleaseFast" },
   "contract": { "workloadContractVersion": 4, "routes": ["/health", "/plaintext", "/empty", "/headers", "/json", "/echo", "/does-not-exist", "/route/:id", "/wild/*path", "/query", "/render", "/render/dynamic", "/render/size/:bytes", "/static", "/stream", "/stream/dynamic"], "unsupportedWorkloads": ["streaming.template", "streaming.dynamic"], "notes": "The source fixture exposes buffered HTML for stream routes; native incremental delivery is not claimed. Source is retained for a supported Linux/macOS verification job; Windows results are not inferred." },
-  "evidence": { "state": "BLOCKED", "command": "zig build -Doptimize=Debug", "result": "BLOCKED: upstream documents Windows IOCP as planned; the pinned dependency additionally fails native Windows with Zig 0.17.1 std.net/ws2_32 API mismatches", "platform": "Windows x64 / Zig 0.17.1", "verifiedAt": "2026-12-22", "notes": "No benchmark number generated." },
+  "evidence": { "state": "FAILED", "command": "node benchmarks/performance/harness/runner.ts --profile quick --framework zinc --max-load-cpu 500", "result": "FAIL: 57 observations passed, 6 failed on echo.chunked/content-type for not-found, 9 streaming observations are NOT_SUPPORTED; peak RSS 1156071424 bytes exceeded the 1 GiB limit.", "platform": "macOS Darwin 24.3.0 arm64 / Zig 0.17.1 / Node 22.19.0", "verifiedAt": "2026-12-27", "notes": "Native build and health/echo smoke pass, but the adapter is not contract-verified and must not be ranked." },
   "execution": { "workingDirectory": "benchmarks/performance/adapters/zinc", "build": { "program": "zig", "args": ["build", "-Doptimize={optimize}"], "timeoutMs": 300000 }, "binary": "zig-out/bin/zinc-perf-server", "runtimeArgs": ["{port}"], "readiness": { "kind": "tcp", "host": "127.0.0.1", "timeoutMs": 15000 }, "workers": { "count": 8, "queueCapacity": 256 }, "resourceLimits": { "maxRssBytes": 1073741824, "shutdownTimeoutMs": 5000 }, "cleanup": { "killTree": true, "timeoutMs": 5000, "portReleaseTimeoutMs": 5000 } }
 }
