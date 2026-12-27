@@ -1,0 +1,279 @@
+{
+  "schemaVersion": 1,
+  "evaluationId": "kokow-vs-httpz-comprehensive-2026-12-27",
+  "generatedAt": "2026-12-27",
+  "evaluationStatus": "PARTIAL_WITH_EXPLICIT_EVIDENCE_GAPS",
+  "scope": {
+    "purpose": "Evaluate HTTP core and framework-level evidence without treating a microbenchmark as an overall framework ranking.",
+    "frameworks": {
+      "kokow": {
+        "displayName": "KokoW",
+        "sourceCommit": "43d332c5f575f488a5c840f38d82838a057a6ee0",
+        "optimization": "ReleaseFast",
+        "platformsDeclared": ["windows", "linux", "macos"]
+      },
+      "httpz": {
+        "displayName": "http.zig",
+        "sourceCommit": "f9ee9988b066a57b8dc4721608792118ae9f9901",
+        "optimization": "ReleaseFast",
+        "platformsDeclared": ["windows", "linux", "macos"]
+      }
+    }
+  },
+  "environment": {
+    "platform": "Windows x64",
+    "osBuild": "10.0.19045",
+    "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+    "logicalCores": 24,
+    "zig": "0.17.1",
+    "node": "v22.23.5",
+    "topology": "127.0.0.1 loopback; server and load generator share one host",
+    "powerMode": "NOT_MEASURED",
+    "cpuAffinity": "NOT_MEASURED"
+  },
+  "evidence": {
+    "comparison": "benchmarks/performance/results/comparison-kokow-httpz-20261227-rerun.json",
+    "kokowRun": "benchmarks/performance/results/kokow-quick-20261227-rerun",
+    "httpzRun": "benchmarks/performance/results/httpz-quick-20261227-rerun",
+    "quickProfile": {
+      "warmupMs": 5000,
+      "durationMs": 5000,
+      "repetitions": 3,
+      "concurrency": [1],
+      "payloadBytes": [128],
+      "workloadObservationsPerFramework": 72,
+      "comparisonRows": 24,
+      "validation": "Both runs PASS with zero request or response-validation failures."
+    },
+    "repositoryVerification": [
+      {
+        "framework": "kokow",
+        "command": "zig build test",
+        "result": "PASS"
+      },
+      {
+        "framework": "kokow",
+        "command": "zig build perf-test",
+        "result": "PASS: 20/20 tests"
+      },
+      {
+        "framework": "httpz",
+        "command": "shared Performance Lab build/serve/measure/validate pipeline",
+        "result": "PASS in the rerun evidence"
+      }
+    ]
+  },
+  "dimensions": {
+    "httpCorePerformance": {
+      "status": "HTTPZ_ADVANTAGE",
+      "confidence": "HIGH_FOR_SINGLE_CLIENT_LOOPBACK",
+      "basis": "Verified equivalent workload contract, host, Zig version, ReleaseFast build and three repetitions.",
+      "selectedMedianThroughputReqPerSecond": [
+        {
+          "workload": "http.plaintext",
+          "kokow": 7158.4,
+          "httpz": 8932.52,
+          "httpzAdvantagePercent": 24.78
+        },
+        {
+          "workload": "http.keepalive",
+          "kokow": 7380.1,
+          "httpz": 8739.17,
+          "httpzAdvantagePercent": 18.42
+        },
+        {
+          "workload": "http.echo",
+          "kokow": 6182.67,
+          "httpz": 7578.79,
+          "httpzAdvantagePercent": 22.58
+        },
+        {
+          "workload": "render.template",
+          "kokow": 7110.46,
+          "httpz": 8763.39,
+          "httpzAdvantagePercent": 23.25
+        },
+        {
+          "workload": "streaming.template",
+          "kokow": 6571.49,
+          "httpz": 8287.92,
+          "httpzAdvantagePercent": 26.12
+        },
+        {
+          "workload": "render.buffered.100k",
+          "kokow": 2528.62,
+          "httpz": 2683.55,
+          "httpzAdvantagePercent": 6.13
+        }
+      ],
+      "latencyP50Ms": {
+        "kokowTypical": 0.1268,
+        "httpzTypical": 0.1046,
+        "streaming": {
+          "kokow": 0.1381,
+          "httpz": 0.1157
+        }
+      },
+      "interpretation": "This is an HTTP engine result, not an overall framework result."
+    },
+    "ResourceUsage": {
+      "status": "HTTPZ_ADVANTAGE",
+      "confidence": "MEDIUM",
+      "peakRssMiB": {
+        "kokow": 10.61,
+        "httpz": 5.06
+      },
+      "meanCpuPercent": {
+        "kokow": 14.67,
+        "httpz": 11.9
+      },
+      "startupMedianMs": {
+        "kokow": 113.24,
+        "httpz": 113.43
+      },
+      "interpretation": "http.zig used less measured RSS and CPU; startup was effectively tied."
+    },
+    "CorrectnessForSharedContract": {
+      "status": "TIE",
+      "confidence": "HIGH_FOR_SHARED_WORKLOADS",
+      "kokow": {
+        "observations": 72,
+        "failedRequests": 0,
+        "validationFailures": 0,
+        "result": "PASS"
+      },
+      "httpz": {
+        "observations": 72,
+        "failedRequests": 0,
+        "validationFailures": 0,
+        "result": "PASS"
+      },
+      "limits": "This does not prove identical behavior for features outside the shared contract."
+    },
+    "SecurityAndProtocolHardening": {
+      "status": "EVIDENCE_GAP_WITH_KOKOW_VERIFIED_SCOPE",
+      "confidence": "LOW_FOR_CROSS_FRAMEWORK_COMPARISON",
+      "kokow": {
+        "repositoryEvidence": [
+          "HTTP target and header grammar validation",
+          "Host duplication and HTTP/1.1 Host enforcement",
+          "Content-Length and Transfer-Encoding ambiguity rejection",
+          "Bounded headers and request bodies",
+          "Percent-path normalization preserving reserved delimiters",
+          "Read/write deadlines and cancellation tokens",
+          "Response header validation",
+          "WebSocket handshake and origin policy validation"
+        ],
+        "testsOrSources": [
+          "tests/security/boundaries.zig",
+          "tests/conformance/http1.zig",
+          "tests/fuzz/http_targets.zig",
+          "tests/integration/http_server.zig",
+          "src/runtime/server.zig"
+        ],
+        "assessment": "Implemented controls are visible in the repository and covered by repository tests/source review."
+      },
+      "httpz": {
+        "repositoryEvidence": [
+          "Request body and buffer limits are configured in the adapter",
+          "Upstream request parsing, routing and WebSocket code are present"
+        ],
+        "assessment": "A parity security test suite was not executed in this evaluation; no comparative winner is assigned."
+      },
+      "nextRequiredEvidence": [
+        "Run the same malformed-request corpus against both frameworks.",
+        "Compare oversized headers/body, request smuggling ambiguity, encoded path traversal and timeout behavior.",
+        "Add equivalent WebSocket policy and graceful-shutdown tests."
+      ]
+    },
+    "FeatureBreadth": {
+      "status": "KOKOW_SCOPE_ADVANTAGE_NOT_A_PERFORMANCE_SCORE",
+      "confidence": "MEDIUM",
+      "kokowRepositoryCapabilities": [
+        "High-level application facade and route groups",
+        "Middleware, typed services/DI and lifecycle hooks",
+        "CORS policy",
+        "Typed templates with escaping and trusted HTML/URL types",
+        "Bounded multipart parsing and upload persistence",
+        "File responses, range handling and conditional assets",
+        "Health probes, metrics, request tracing and structured observability",
+        "Optional WebSocket transport seam",
+        "HTTP contract/IDL mapping and database integration seams"
+      ],
+      "httpzSharedAdapterCapabilities": [
+        "Routing with static, parameter and wildcard paths",
+        "JSON, query, body echo and response headers",
+        "Streaming/chunked responses",
+        "Template-equivalent response workloads",
+        "Worker pool and WebSocket dependency integration"
+      ],
+      "interpretation": "KokoW exposes a broader application framework surface in this repository. http.zig may provide additional capabilities outside this adapter, but they were not assessed here."
+    },
+    "Scalability": {
+      "status": "NOT_MEASURED",
+      "reason": "The verified quick rerun uses concurrency [1]. It cannot establish behavior at 10/32/64/128/256/512/1024 concurrent clients.",
+      "requiredProfiles": ["standard", "stress"],
+      "requiredMetrics": [
+        "Throughput by concurrency",
+        "p95/p99/p99.9 latency",
+        "error and timeout rate",
+        "RSS and CPU by concurrency",
+        "connection churn and queue saturation"
+      ]
+    },
+    "Portability": {
+      "status": "DECLARED_BUT_NOT_CROSS_PLATFORM_VERIFIED",
+      "currentEvidence": "Both manifests declare Windows, Linux and macOS; this evaluation executed only on Windows x64.",
+      "requiredEvidence": [
+        "Build and run on Linux x64",
+        "Build and run on macOS",
+        "Repeat conformance and security corpus on each platform"
+      ]
+    },
+    "DeveloperExperienceAndMaintainability": {
+      "status": "NOT_MEASURED",
+      "requiredMetrics": [
+        "Minimal application source size",
+        "Build time and clean rebuild time",
+        "Documentation completeness",
+        "Compile-time diagnostics",
+        "Test ergonomics",
+        "Dependency and release update burden"
+      ]
+    }
+  },
+  "decision": {
+    "httpEngine": "httpz",
+    "sharedContractCorrectness": "tie",
+    "frameworkCapability": "kokow_scope_advantage",
+    "overallFrameworkWinner": "UNDETERMINED_PENDING_SCALABILITY_SECURITY_DX_AND_CROSS_PLATFORM_EVIDENCE",
+    "summary": "http.zig is the faster and lighter HTTP core in the verified single-client loopback test. KokoW has a broader application-framework surface and explicit protocol/security contracts, but those advantages require separate parity tests before assigning an overall winner."
+  },
+  "nextEvaluationPlan": [
+    {
+      "phase": "scalability",
+      "commands": [
+        "runner.ts --profile standard --framework kokow",
+        "runner.ts --profile standard --framework httpz",
+        "runner.ts --profile stress --framework kokow",
+        "runner.ts --profile stress --framework httpz"
+      ],
+      "output": "comparison-standard-and-stress.json"
+    },
+    {
+      "phase": "conformance-and-security",
+      "action": "Create one shared request corpus and execute it against both servers.",
+      "output": "conformance-security-kokow-httpz.json"
+    },
+    {
+      "phase": "platform",
+      "action": "Repeat build, conformance and selected performance profiles on Linux and macOS.",
+      "output": "cross-platform-kokow-httpz.json"
+    },
+    {
+      "phase": "developer-experience",
+      "action": "Measure minimal app size, clean build time, test time and documented feature coverage.",
+      "output": "developer-experience-kokow-httpz.json"
+    }
+  ]
+}
