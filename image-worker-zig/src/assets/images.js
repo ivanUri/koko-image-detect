@@ -1,0 +1,541 @@
+(() => {
+  const MAX_FILE_SIZE = 25 * 1024 * 1024;
+  const MAX_FILES = 100;
+  const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+  const input = document.querySelector("#image-input");
+  const folderInput = document.querySelector("#folder-input");
+  const browseFilesButton = document.querySelector("#browse-files-button");
+  const browseFolderButton = document.querySelector("#browse-folder-button");
+  const label = document.querySelector("#file-label");
+  const fileHint = document.querySelector("#file-hint");
+  const dropzone = document.querySelector("#dropzone");
+  const fileQueue = document.querySelector("#file-queue");
+  const preview = document.querySelector("#preview");
+  const empty = document.querySelector("#preview-empty");
+  const button = document.querySelector("#process-button");
+  const processLabel = document.querySelector("#process-label");
+  const clearButton = document.querySelector("#clear-button");
+  const status = document.querySelector("#status");
+  const state = document.querySelector("#preview-state");
+  const fileMeta = document.querySelector("#file-meta");
+  const fileName = document.querySelector("#file-name");
+  const fileSize = document.querySelector("#file-size");
+  const resultSection = document.querySelector("#result-section");
+  const resultCount = document.querySelector("#result-count");
+  const activeResultName = document.querySelector("#active-result-name");
+  const result = document.querySelector("#result");
+  const resultCanvas = document.querySelector("#result-canvas");
+  const download = document.querySelector("#download");
+  const batchResults = document.querySelector("#batch-results");
+  const layersContainer = document.querySelector("#text-layers");
+  const addLineButton = document.querySelector("#add-line-button");
+  const frameTemplate = document.querySelector("#frame-template");
+
+  let selectedFiles = [];
+  let outputs = [];
+  let activeOutputIndex = -1;
+  let previewUrl = null;
+  let processing = false;
+  let layers = [];
+  let frame = { template: "none", x: null, y: null, width: null, height: null };
+  let drag = null;
+
+  const createLayer = () => ({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+    text: "",
+    size: 48,
+    color: "#ffffff",
+    x: null,
+    y: null,
+  });
+
+  const displayName = (file) => file.webkitRelativePath || file.name;
+
+  const safeName = (file) => file.name.replace(/\.[^/.]+$/, "").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "") || "image";
+
+  const formatBytes = (bytes) => {
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  };
+
+  const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+
+  const setStatus = (message, isError = false) => {
+    status.textContent = message;
+    status.classList.toggle("error", isError);
+  };
+
+  const setState = (message, active = false) => {
+    state.textContent = message;
+    state.classList.toggle("active", active);
+  };
+
+  const releasePreviewUrl = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  };
+
+  const roundRect = (context, x, y, width, height, radius) => {
+    const r = Math.min(radius, width / 2, height / 2);
+    context.beginPath();
+    if (typeof context.roundRect === "function") context.roundRect(x, y, width, height, r);
+    else context.rect(x, y, width, height);
+  };
+
+  const wrapText = (context, value, maxWidth) => {
+    const lines = [];
+    let line = "";
+    for (const character of Array.from(value)) {
+      if (character === "\n") {
+        lines.push(line);
+        line = "";
+        continue;
+      }
+      const next = line + character;
+      if (line && context.measureText(next).width > maxWidth) {
+        lines.push(line);
+        line = character;
+      } else line = next;
+    }
+    if (line || lines.length === 0) lines.push(line);
+    return lines;
+  };
+
+  const layerLayout = (context, layer, width, height, index) => {
+    const size = clamp(Number(layer.size) || 48, 12, 240);
+    context.font = `600 ${size}px Arial, "Segoe UI", sans-serif`;
+    const margin = Math.max(24, Math.round(Math.min(width, height) * .035));
+    const lineHeight = Math.round(size * 1.2);
+    const lines = wrapText(context, layer.text.trim(), width - margin * 2);
+    const lineWidths = lines.map((line) => context.measureText(line).width);
+    const blockHeight = lines.length * lineHeight;
+    if (layer.x === null) layer.x = width / 2;
+    if (layer.y === null) layer.y = height * .82 - index * lineHeight * 1.45;
+    return {
+      size,
+      lines,
+      lineHeight,
+      top: layer.y - blockHeight / 2,
+      left: layer.x - Math.max(...lineWidths, 1) / 2,
+      right: layer.x + Math.max(...lineWidths, 1) / 2,
+      bottom: layer.y + blockHeight / 2,
+    };
+  };
+
+  const frameLayout = (width, height) => {
+    if (frame.template === "none") return null;
+    if (frame.x === null) {
+      frame.x = width / 2;
+      frame.y = frame.template === "outline" ? height / 2 : height * .78;
+      frame.width = frame.template === "outline" ? width * .9 : width * .78;
+      frame.height = frame.template === "outline" ? height * .9 : Math.max(150, height * .14);
+    }
+    return { left: frame.x - frame.width / 2, top: frame.y - frame.height / 2, right: frame.x + frame.width / 2, bottom: frame.y + frame.height / 2 };
+  };
+
+  const drawFrame = (context, width, height) => {
+    const bounds = frameLayout(width, height);
+    if (!bounds) return;
+    const radius = Math.max(12, Math.round(Math.min(width, height) * .02));
+    if (frame.template === "outline" || frame.template === "accent") {
+      context.save();
+      context.lineWidth = Math.max(4, Math.round(Math.min(width, height) * .006));
+      context.strokeStyle = frame.template === "accent" ? "#69dfad" : "rgba(20, 28, 27, .72)";
+      context.setLineDash(frame.template === "accent" ? [] : [12, 8]);
+      roundRect(context, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, radius);
+      context.stroke();
+      context.restore();
+      return;
+    }
+    context.save();
+    context.shadowColor = "rgba(0, 0, 0, .22)";
+    context.shadowBlur = Math.max(10, height * .015);
+    context.shadowOffsetY = Math.max(3, height * .006);
+    context.fillStyle = frame.template === "light-card" ? "rgba(255, 255, 255, .86)" :
+      frame.template === "dark-card" ? "rgba(8, 13, 13, .82)" : "rgba(8, 13, 13, .72)";
+    roundRect(context, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, radius);
+    context.fill();
+    context.restore();
+  };
+
+  const drawLayer = (context, layer, layout) => {
+    const { size, lines, lineHeight, top } = layout;
+    context.save();
+    context.font = `600 ${size}px Arial, "Segoe UI", sans-serif`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.lineJoin = "round";
+    context.lineWidth = Math.max(2, size * .065);
+    context.strokeStyle = "rgba(0, 0, 0, .52)";
+    context.fillStyle = layer.color;
+    context.shadowColor = "rgba(0, 0, 0, .24)";
+    context.shadowBlur = Math.max(2, size * .08);
+    context.shadowOffsetY = Math.max(1, size * .03);
+    lines.forEach((line, index) => {
+      const y = top + lineHeight / 2 + index * lineHeight;
+      context.strokeText(line, layer.x, y);
+      context.fillText(line, layer.x, y);
+    });
+    context.restore();
+  };
+
+  const renderComposition = () => {
+    if (!result.complete || !result.naturalWidth) return;
+    const width = result.naturalWidth;
+    const height = result.naturalHeight;
+    resultCanvas.width = width;
+    resultCanvas.height = height;
+    const context = resultCanvas.getContext("2d");
+    context.clearRect(0, 0, width, height);
+    context.drawImage(result, 0, 0, width, height);
+    drawFrame(context, width, height);
+    layers.forEach((layer, index) => {
+      if (layer.text.trim()) drawLayer(context, layer, layerLayout(context, layer, width, height, index));
+    });
+    try { download.href = resultCanvas.toDataURL("image/png"); } catch { download.href = result.src; }
+  };
+
+  const renderLayerControls = () => {
+    layersContainer.replaceChildren();
+    layers.forEach((layer, index) => {
+      const row = document.createElement("div");
+      row.className = "text-layer-row";
+      const handle = document.createElement("span");
+      handle.className = "layer-drag-handle";
+      handle.textContent = "⠿";
+      handle.title = "Kéo dòng này trên ảnh";
+      const text = document.createElement("input");
+      text.className = "layer-input";
+      text.type = "text";
+      text.maxLength = 120;
+      text.placeholder = `Dòng text ${index + 1}…`;
+      text.value = layer.text;
+      text.setAttribute("aria-label", `Nội dung dòng ${index + 1}`);
+      const size = document.createElement("input");
+      size.className = "layer-size";
+      size.type = "number";
+      size.min = "12";
+      size.max = "240";
+      size.value = String(layer.size);
+      size.title = "Cỡ chữ";
+      const color = document.createElement("input");
+      color.className = "layer-color";
+      color.type = "color";
+      color.value = layer.color;
+      color.title = "Màu chữ";
+      const remove = document.createElement("button");
+      remove.className = "layer-remove";
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.title = "Xóa dòng text";
+      remove.disabled = layers.length === 1;
+      text.addEventListener("input", () => { layer.text = text.value; renderComposition(); });
+      size.addEventListener("input", () => { layer.size = clamp(Number.parseInt(size.value, 10) || 48, 12, 240); renderComposition(); });
+      color.addEventListener("input", () => { layer.color = color.value; renderComposition(); });
+      remove.addEventListener("click", () => { layers = layers.filter((item) => item.id !== layer.id); renderLayerControls(); renderComposition(); });
+      row.append(handle, text, size, color, remove);
+      layersContainer.append(row);
+    });
+  };
+
+  const resetEditor = () => {
+    layers = [createLayer()];
+    frame = { template: "none", x: null, y: null, width: null, height: null };
+    frameTemplate.value = "none";
+    renderLayerControls();
+  };
+
+  const renderQueue = () => {
+    fileQueue.replaceChildren();
+    selectedFiles.slice(0, 6).forEach((file) => {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = displayName(file);
+      item.append(name);
+      fileQueue.append(item);
+    });
+    if (selectedFiles.length > 6) {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = `+ ${selectedFiles.length - 6} ảnh khác`;
+      item.append(name);
+      fileQueue.append(item);
+    }
+    fileQueue.hidden = selectedFiles.length === 0;
+  };
+
+  const renderBatchResults = () => {
+    batchResults.replaceChildren();
+    outputs.forEach((output, index) => {
+      const card = document.createElement("article");
+      card.className = "batch-result";
+      if (index === activeOutputIndex) card.classList.add("active");
+      if (output.url) {
+        const image = document.createElement("img");
+        image.src = output.url;
+        image.alt = output.file.name;
+        card.append(image);
+      } else {
+        const error = document.createElement("div");
+        error.className = "batch-result-error";
+        error.textContent = "Không xử lý được";
+        card.append(error);
+      }
+      const body = document.createElement("div");
+      body.className = "batch-result-body";
+      const name = document.createElement("div");
+      name.className = "batch-result-name";
+      name.textContent = displayName(output.file);
+      body.append(name);
+      if (output.url) {
+        const actions = document.createElement("div");
+        actions.className = "batch-result-actions";
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.textContent = "Chỉnh text";
+        edit.addEventListener("click", () => showOutput(index));
+        const rawDownload = document.createElement("a");
+        rawDownload.href = output.url;
+        rawDownload.download = `kokow-${safeName(output.file)}.png`;
+        rawDownload.textContent = "Tải clean";
+        actions.append(edit, rawDownload);
+        body.append(actions);
+      }
+      card.append(body);
+      batchResults.append(card);
+    });
+  };
+
+  const showOutput = (index) => {
+    const output = outputs[index];
+    if (!output?.url) return;
+    activeOutputIndex = index;
+    activeResultName.textContent = displayName(output.file);
+    resetEditor();
+    result.src = output.url;
+    download.href = output.url;
+    download.download = `kokow-${safeName(output.file)}-localized.png`;
+    resultSection.hidden = false;
+    renderBatchResults();
+    if (result.complete) renderComposition();
+    resultSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const canvasPoint = (event) => {
+    const bounds = resultCanvas.getBoundingClientRect();
+    return { x: (event.clientX - bounds.left) * resultCanvas.width / bounds.width, y: (event.clientY - bounds.top) * resultCanvas.height / bounds.height };
+  };
+
+  const findTarget = (point) => {
+    const context = resultCanvas.getContext("2d");
+    for (let index = layers.length - 1; index >= 0; index -= 1) {
+      const layer = layers[index];
+      if (!layer.text.trim()) continue;
+      const layout = layerLayout(context, layer, resultCanvas.width, resultCanvas.height, index);
+      if (point.x >= layout.left - 14 && point.x <= layout.right + 14 && point.y >= layout.top - 14 && point.y <= layout.bottom + 14) return { kind: "text", layer };
+    }
+    const bounds = frameLayout(resultCanvas.width, resultCanvas.height);
+    if (bounds && point.x >= bounds.left && point.x <= bounds.right && point.y >= bounds.top && point.y <= bounds.bottom) return { kind: "frame" };
+    return null;
+  };
+
+  const finishDrag = (event) => {
+    if (!drag) return;
+    if (resultCanvas.hasPointerCapture(event.pointerId)) resultCanvas.releasePointerCapture(event.pointerId);
+    drag = null;
+    resultCanvas.classList.remove("is-dragging");
+  };
+
+  resultCanvas.addEventListener("pointerdown", (event) => {
+    if (!resultCanvas.width) return;
+    const point = canvasPoint(event);
+    const target = findTarget(point);
+    if (!target) return;
+    drag = {
+      kind: target.kind,
+      layer: target.layer,
+      offsetX: target.kind === "text" ? point.x - target.layer.x : point.x - frame.x,
+      offsetY: target.kind === "text" ? point.y - target.layer.y : point.y - frame.y,
+    };
+    resultCanvas.setPointerCapture(event.pointerId);
+    resultCanvas.classList.add("is-dragging");
+    event.preventDefault();
+  });
+
+  resultCanvas.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const point = canvasPoint(event);
+    if (drag.kind === "text") {
+      drag.layer.x = clamp(point.x - drag.offsetX, 0, resultCanvas.width);
+      drag.layer.y = clamp(point.y - drag.offsetY, 0, resultCanvas.height);
+    } else {
+      frame.x = clamp(point.x - drag.offsetX, frame.width / 2, resultCanvas.width - frame.width / 2);
+      frame.y = clamp(point.y - drag.offsetY, frame.height / 2, resultCanvas.height - frame.height / 2);
+    }
+    renderComposition();
+    event.preventDefault();
+  });
+  resultCanvas.addEventListener("pointerup", finishDrag);
+  resultCanvas.addEventListener("pointercancel", finishDrag);
+  resultCanvas.addEventListener("lostpointercapture", () => { drag = null; resultCanvas.classList.remove("is-dragging"); });
+
+  addLineButton.addEventListener("click", () => {
+    layers.push(createLayer());
+    renderLayerControls();
+    renderComposition();
+    layersContainer.querySelector(".text-layer-row:last-child .layer-input")?.focus();
+  });
+
+  frameTemplate.addEventListener("change", () => {
+    frame.template = frameTemplate.value;
+    frame.x = null;
+    frame.y = null;
+    frame.width = null;
+    frame.height = null;
+    renderComposition();
+  });
+
+  const pickFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    const valid = incoming.filter((file) => ACCEPTED_TYPES.has(file.type) && file.size <= MAX_FILE_SIZE);
+    if (!valid.length) {
+      setStatus("Không tìm thấy ảnh hợp lệ. Chỉ nhận JPG, PNG hoặc WebP nhỏ hơn 25 MB.", true);
+      return;
+    }
+    selectedFiles = valid.slice(0, MAX_FILES);
+    outputs = [];
+    activeOutputIndex = -1;
+    const totalBytes = selectedFiles.reduce((total, file) => total + file.size, 0);
+    fileMeta.hidden = false;
+    fileName.textContent = selectedFiles.length === 1 ? displayName(selectedFiles[0]) : `${selectedFiles.length} ảnh đã chọn`;
+    fileSize.textContent = `${formatBytes(totalBytes)} tổng cộng`;
+    fileHint.textContent = selectedFiles.length === 1 ? "Đã chọn · nhấn để đổi ảnh" : `${selectedFiles.length} ảnh trong hàng đợi`;
+    renderQueue();
+    releasePreviewUrl();
+    previewUrl = URL.createObjectURL(selectedFiles[0]);
+    preview.src = previewUrl;
+    preview.hidden = false;
+    empty.hidden = true;
+    setState(selectedFiles.length === 1 ? "Đã chọn" : `${selectedFiles.length} ảnh`, true);
+    button.disabled = false;
+    processLabel.textContent = `Làm sạch ${selectedFiles.length} ảnh`;
+    resultSection.hidden = true;
+    resetEditor();
+    const ignored = incoming.length - selectedFiles.length;
+    setStatus(ignored > 0 ? `Đã thêm ${selectedFiles.length} ảnh · bỏ qua ${ignored} file không hợp lệ.` : `Đã thêm ${selectedFiles.length} ảnh vào hàng đợi.`);
+  };
+
+  const resetSelection = () => {
+    releasePreviewUrl();
+    selectedFiles = [];
+    outputs = [];
+    activeOutputIndex = -1;
+    input.value = "";
+    folderInput.value = "";
+    label.textContent = "Chọn ảnh hoặc cả folder";
+    fileHint.textContent = "Kéo thả hoặc chọn từ máy tính";
+    fileMeta.hidden = true;
+    fileQueue.replaceChildren();
+    fileQueue.hidden = true;
+    dropzone.classList.remove("has-file");
+    preview.removeAttribute("src");
+    preview.hidden = true;
+    empty.hidden = false;
+    setState("Chưa có ảnh");
+    button.disabled = true;
+    processLabel.textContent = "Phát hiện và xóa chữ";
+    resultCanvas.width = 0;
+    resultCanvas.height = 0;
+    resultSection.hidden = true;
+    resetEditor();
+    setStatus("Sẵn sàng · Chọn ảnh để tiếp tục.");
+  };
+
+  const readAsDataUrl = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Không thể đọc file ảnh"));
+    reader.readAsDataURL(file);
+  });
+
+  const processFile = async (file) => {
+    const dataUrl = await readAsDataUrl(file);
+    const separator = dataUrl.indexOf(",");
+    if (separator < 0) throw new Error("Không thể đọc ảnh đã chọn");
+    const response = await fetch("http://127.0.0.1:8788/process", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ filename: file.name, image_base64: dataUrl.slice(separator + 1) }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.detail || payload.error || "Worker không thể xử lý ảnh");
+    if (!payload.mime || !payload.image_base64) throw new Error("Worker trả về kết quả không hợp lệ");
+    return "data:" + payload.mime + ";base64," + payload.image_base64;
+  };
+
+  browseFilesButton.addEventListener("click", () => input.click());
+  browseFolderButton.addEventListener("click", () => folderInput.click());
+  input.addEventListener("change", () => pickFiles(input.files));
+  folderInput.addEventListener("change", () => pickFiles(folderInput.files));
+  dropzone.addEventListener("click", (event) => {
+    if (!event.target.closest("button")) input.click();
+  });
+  dropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      input.click();
+    }
+  });
+  ["dragenter", "dragover"].forEach((name) => dropzone.addEventListener(name, (event) => {
+    event.preventDefault();
+    dropzone.classList.add("dragging");
+  }));
+  ["dragleave", "drop"].forEach((name) => dropzone.addEventListener(name, (event) => {
+    event.preventDefault();
+    dropzone.classList.remove("dragging");
+  }));
+  dropzone.addEventListener("drop", (event) => pickFiles(event.dataTransfer?.files));
+  clearButton.addEventListener("click", resetSelection);
+  result.addEventListener("load", renderComposition);
+
+  button.addEventListener("click", async () => {
+    if (!selectedFiles.length || processing) return;
+    processing = true;
+    button.disabled = true;
+    clearButton.disabled = true;
+    outputs = [];
+    resultSection.hidden = true;
+    const count = selectedFiles.length;
+    for (let index = 0; index < count; index += 1) {
+      const file = selectedFiles[index];
+      setState(`${index + 1}/${count}`, true);
+      setStatus(`Đang xử lý ${index + 1}/${count} · ${displayName(file)}`);
+      try {
+        outputs.push({ file, url: await processFile(file), error: null });
+      } catch (error) {
+        outputs.push({ file, url: null, error: error instanceof Error ? error.message : "Không thể xử lý" });
+      }
+      renderBatchResults();
+    }
+    const successCount = outputs.filter((output) => output.url).length;
+    const failedCount = outputs.length - successCount;
+    if (successCount) {
+      resultSection.hidden = false;
+      resultCount.textContent = `${successCount}/${count} ảnh đã sẵn sàng`;
+      showOutput(outputs.findIndex((output) => output.url));
+      setState("Hoàn tất", true);
+      setStatus(failedCount ? `Hoàn tất ${successCount} ảnh · ${failedCount} ảnh lỗi.` : `Hoàn tất · ${successCount} ảnh đã được clean.`);
+    } else {
+      setState("Có lỗi");
+      setStatus("Không có ảnh nào được xử lý thành công.", true);
+    }
+    processing = false;
+    clearButton.disabled = false;
+    button.disabled = selectedFiles.length === 0;
+    processLabel.textContent = `Làm sạch ${selectedFiles.length} ảnh`;
+  });
+
+  resetEditor();
+})();
+

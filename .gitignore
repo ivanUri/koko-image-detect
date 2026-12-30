@@ -13,3 +13,9 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Image tool: downloaded runtime and local artifacts
+image-worker-zig/third_party/onnxruntime/
+image-worker-zig/*.zip
+image-worker-zig/.zig-out-ui/
+image-worker-zig/zig-007.png

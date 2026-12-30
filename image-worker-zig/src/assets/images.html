@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="KokoW native product image localization tool">
+  <title>KokoW · Làm sạch ảnh sản phẩm</title>
+  <link rel="stylesheet" href="/assets/images.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/images" aria-label="KokoW Image Localization">
+      <span>KO</span>
+      <strong>KokoW</strong>
+    </a>
+    <div class="header-status"><i aria-hidden="true"></i><span>Local · sẵn sàng</span></div>
+  </header>
+
+  <main class="page-shell">
+    <section class="hero" aria-labelledby="page-title">
+      <p class="eyebrow"><span></span> IMAGE LOCALIZATION</p>
+      <h1 id="page-title">Làm sạch ảnh sản phẩm <em>trong vài giây.</em></h1>
+      <p class="lead">Xóa chữ và chi tiết thừa khỏi ảnh sản phẩm bằng pipeline Zig + ONNX Runtime chạy ngay trên máy của bạn.</p>
+    </section>
+
+    <section class="workspace" aria-labelledby="workspace-title">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">WORKFLOW</p>
+          <h2 id="workspace-title">Chọn ảnh để bắt đầu</h2>
+        </div>
+        <p class="section-note">JPG, PNG hoặc WebP · tối đa 25 MB</p>
+      </div>
+
+      <div class="tool-grid">
+        <div class="panel upload-panel">
+          <div class="panel-title">
+            <span class="step-number">01</span>
+            <div>
+              <h3>Ảnh gốc</h3>
+              <p>Tải lên ảnh cần xóa chữ</p>
+            </div>
+          </div>
+
+          <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Chọn ảnh hoặc folder">
+            <span class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" role="presentation"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14.5v3A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5v-3" /></svg>
+            </span>
+            <strong id="file-label">Chọn ảnh hoặc cả folder</strong>
+            <small id="file-hint">Kéo thả hoặc chọn từ máy tính</small>
+            <span class="file-types">JPG · PNG · WEBP <span>tối đa 25 MB / ảnh</span></span>
+            <div class="upload-options">
+              <button id="browse-files-button" class="secondary-action" type="button">Chọn ảnh</button>
+              <button id="browse-folder-button" class="secondary-action" type="button">Chọn folder</button>
+            </div>
+            <input id="image-input" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+            <input id="folder-input" type="file" accept="image/jpeg,image/png,image/webp" webkitdirectory directory multiple>
+          </div>
+
+          <div class="file-meta" id="file-meta" hidden>
+            <span class="file-meta-icon" aria-hidden="true">IMG</span>
+            <div><strong id="file-name"></strong><small id="file-size"></small></div>
+            <button id="clear-button" type="button">Xóa</button>
+          </div>
+          <ul class="file-queue" id="file-queue" hidden></ul>
+
+          <button id="process-button" class="action" type="button" disabled>
+            <span id="process-label">Phát hiện và xóa chữ</span>
+            <span class="action-arrow" aria-hidden="true">↗</span>
+          </button>
+          <p id="status" class="status" role="status" aria-live="polite">Sẵn sàng · Chọn ảnh để tiếp tục.</p>
+        </div>
+
+        <div class="panel preview-panel">
+          <div class="panel-head">
+            <div><span class="step-number">02</span><span>Xem trước</span></div>
+            <span id="preview-state" class="state-badge">Chưa có ảnh</span>
+          </div>
+          <div class="preview-frame" id="preview-frame">
+            <div class="preview-empty" id="preview-empty">
+              <span class="preview-empty-icon" aria-hidden="true">◌</span>
+              <strong>Ảnh xem trước</strong>
+              <span>Ảnh bạn chọn sẽ xuất hiện ở đây</span>
+            </div>
+            <img id="preview" alt="Ảnh gốc xem trước" hidden>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="result-section" id="result-section" hidden aria-labelledby="result-title">
+      <div class="section-heading result-heading">
+        <div>
+          <p class="eyebrow">OUTPUT</p>
+          <h2 id="result-title">Kết quả xử lý</h2>
+        </div>
+        <p class="section-note" id="result-count">Sẵn sàng để tải xuống</p>
+      </div>
+      <div class="result-card">
+        <div class="result-media"><div class="active-result-name" id="active-result-name"></div><img id="result" alt="Ảnh đã xóa chữ" hidden><canvas id="result-canvas" role="img" aria-label="Ảnh đã clean và chèn text"></canvas></div>
+        <div class="text-editor" id="text-editor">
+          <div class="text-editor-heading">
+            <div>
+              <span class="step-number">03</span>
+              <h3>Thiết kế text trên ảnh</h3>
+            </div>
+            <span>Kéo trực tiếp trên ảnh</span>
+          </div>
+          <div class="text-layers" id="text-layers"></div>
+          <div class="editor-actions">
+            <button id="add-line-button" class="secondary-action" type="button">+ Thêm dòng text</button>
+            <label class="text-field frame-field" for="frame-template">
+              <span>Nền / khung mẫu</span>
+              <select id="frame-template">
+                <option value="none">Không dùng</option>
+                <option value="light-card">Nền trắng mềm</option>
+                <option value="dark-card">Nền tối mềm</option>
+                <option value="banner">Banner ngang</option>
+                <option value="outline">Khung viền tối giản</option>
+                <option value="accent">Khung accent</option>
+              </select>
+            </label>
+          </div>
+          <p class="text-hint">Kéo từng dòng text hoặc mẫu nền/khung trực tiếp trên ảnh để đặt đúng vị trí.</p>
+        </div>
+        <div class="result-actions">
+          <div class="result-summary">
+            <span class="result-dot" aria-hidden="true"></span>
+            <div><strong>PROCESS COMPLETE</strong><small>Đã xử lý bởi Zig + ONNX Runtime</small></div>
+          </div>
+          <a id="download" class="action" download="kokow-localized.png">Tải ảnh PNG <span class="action-arrow" aria-hidden="true">↓</span></a>
+        </div>
+      </div>
+      <div class="batch-results-shell">
+        <div class="batch-results-heading"><h3>Danh sách ảnh</h3><span>Chọn ảnh để chỉnh text/khung</span></div>
+        <div class="batch-results" id="batch-results"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer><span>KokoW Image Localization</span><span>Zig · ONNX Runtime</span></footer>
+  <script src="/assets/images.js"></script>
+</body>
+</html>
