@@ -162,3 +162,18 @@ body.editor-active .preview-frame { display: none; }
 .canvas-guide { position:absolute; pointer-events:none; z-index:1; border-color:var(--accent); opacity:.8; }
 #guide-x { top:0; bottom:0; border-left:1px dashed var(--accent); }
 #guide-y { left:0; right:0; border-top:1px dashed var(--accent); }
+
+
+/* Manual region inpainting: overlays are never rendered into exported images. */
+#eraser-mask { position:absolute; inset:0; width:100%; height:100%; opacity:.48; pointer-events:none; z-index:2; }
+#eraser-cursor { position:absolute; transform:translate(-50%,-50%); border:1px solid white; box-shadow:0 0 0 1px #1119; border-radius:50%; pointer-events:none; z-index:3; }
+.composer-tool[data-composer-tool="erase"] { display:grid; place-items:center; }
+.eraser-panel { padding:4px 14px 18px; display:flex; flex-direction:column; gap:12px; }
+.eraser-panel h3 { font-size:15px; margin:0 0 3px; }
+.eraser-panel label { color:var(--muted); font-size:12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.eraser-panel output { color:var(--text); font-variant-numeric:tabular-nums; }
+.eraser-panel input[type="range"] { width:100%; accent-color:var(--accent); margin:0; }
+.eraser-panel .eraser-check { justify-content:flex-start; }
+.eraser-panel input[type="checkbox"] { accent-color:var(--accent); }
+.eraser-panel button { width:100%; }
+#eraser-message { margin:0; color:var(--muted); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }

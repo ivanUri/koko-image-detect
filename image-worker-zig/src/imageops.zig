@@ -293,3 +293,38 @@ test "resize interpolates when growing and averages when shrinking" {
     defer std.testing.allocator.free(shrunk);
     try std.testing.expect(shrunk[0] > 0);
 }
+
+
+
+/// Bounds of a binary user-painted mask. A completely selected image has no
+/// surrounding pixels to reconstruct; reject it rather than inventing a blank background.
+pub fn manualMaskBounds(mask: []const u8, width: usize, height: usize) !Box {
+    if (width == 0 or height == 0 or width > 4096 or height > 4096 or width * height > 4 * 1024 * 1024)
+        return error.InvalidMaskDimensions;
+    if (mask.len != width * height) return error.InvalidMask;
+    var area = Box{ .x1 = width, .y1 = height, .x2 = 0, .y2 = 0 };
+    var selected_count: usize = 0;
+    for (mask, 0..) |value, i| {
+        if (value == 0) continue;
+        if (value != 255) return error.InvalidMask;
+        selected_count += 1;
+        const x = i % width;
+        const y = i / width;
+        area.x1 = @min(area.x1, x);
+        area.y1 = @min(area.y1, y);
+        area.x2 = @max(area.x2, x + 1);
+        area.y2 = @max(area.y2, y + 1);
+    }
+    if (selected_count == 0 or selected_count == mask.len) return error.InvalidMask;
+    return area;
+}
+
+test "manual mask bounds validates disjoint regions and edges" {
+    try std.testing.expectEqual(Box{ .x1 = 0, .y1 = 0, .x2 = 4, .y2 = 3 }, try manualMaskBounds(&.{ 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255 }, 4, 3));
+    try std.testing.expectEqual(Box{ .x1 = 1, .y1 = 0, .x2 = 2, .y2 = 1 }, try manualMaskBounds(&.{ 0, 255, 0, 0 }, 2, 2));
+    try std.testing.expectError(error.InvalidMask, manualMaskBounds(&.{ 0, 0, 0, 0 }, 2, 2));
+    try std.testing.expectError(error.InvalidMask, manualMaskBounds(&.{ 255, 255, 255, 255 }, 2, 2));
+    try std.testing.expectError(error.InvalidMask, manualMaskBounds(&.{ 0, 127, 0, 0 }, 2, 2));
+    try std.testing.expectError(error.InvalidMask, manualMaskBounds(&.{ 255, 0 }, 2, 2));
+    try std.testing.expectError(error.InvalidMaskDimensions, manualMaskBounds(&.{}, 0, 2));
+}

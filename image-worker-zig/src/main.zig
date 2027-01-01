@@ -7,6 +7,12 @@ const Page = struct { pixels: []u8, width: usize, height: usize };
 const Box = ops.Box;
 const Region = struct { box: Box, score: f32 };
 const RequestPayload = struct { filename: []const u8, image_base64: []const u8 };
+const MaskRequest = struct {
+    image_base64: []const u8,
+    mask_base64: []const u8,
+    width: usize,
+    height: usize,
+};
 const ResponsePayload = struct { filename: []const u8, mime: []const u8, image_base64: []const u8 };
 
 const Processor = struct {
@@ -33,6 +39,41 @@ const Processor = struct {
         const png = @as([*]const u8, @ptrCast(encoded_png))[0..@as(usize, @intCast(png_len))];
         return encodeBase64(allocator, png);
     }
+    /// Manual inpainting bypasses detection and never resizes the source patch.
+    fn processMask(self: *const Processor, allocator: std.mem.Allocator, request: MaskRequest) ![]u8 {
+        const width = request.width;
+        const height = request.height;
+        if (width == 0 or height == 0 or width > 4096 or height > 4096 or width * height > 4 * 1024 * 1024)
+            return error.InvalidMaskDimensions;
+        const mask = decodeBase64(allocator, request.mask_base64) catch |err| switch (err) { error.OutOfMemory => return err, else => return error.InvalidMask };
+        defer allocator.free(mask);
+        const area = try ops.manualMaskBounds(mask, width, height);
+        const input = decodeBase64(allocator, request.image_base64) catch |err| switch (err) { error.OutOfMemory => return err, else => return error.InvalidImage };
+        defer allocator.free(input);
+        if (input.len == 0 or input.len > 18 * 1024 * 1024) return error.InvalidImage;
+        var decoded_width: c_int = 0;
+        var decoded_height: c_int = 0;
+        // The UI sends a PNG crop; check its declared dimensions before native decode.
+        const signature = [_]u8{ 137, 80, 78, 71, 13, 10, 26, 10 };
+        if (input.len < 24 or !std.mem.eql(u8, input[0..8], &signature) or
+            !std.mem.eql(u8, input[12..16], "IHDR") or
+            std.mem.readInt(u32, input[16..20], .big) != width or
+            std.mem.readInt(u32, input[20..24], .big) != height)
+            return error.InvalidImage;
+        const decoded = c.koko_decode_image(input.ptr, @intCast(input.len), &decoded_width, &decoded_height) orelse return error.InvalidImage;
+        defer c.koko_free_image(decoded);
+        if (decoded_width != @as(c_int, @intCast(width)) or decoded_height != @as(c_int, @intCast(height)))
+            return error.InvalidImage;
+        var page = Page{ .pixels = try allocator.dupe(u8, decoded[0 .. width * height * 3]), .width = width, .height = height };
+        defer allocator.free(page.pixels);
+        try inpaintArea(self.inpainter, allocator, &page, mask, area);
+        var png_len: c_int = 0;
+        const png = c.koko_encode_png(page.pixels.ptr, @intCast(width), @intCast(height), &png_len) orelse return error.ImageEncodeFailed;
+        defer c.koko_free_encoded(png);
+        if (png_len <= 0) return error.ImageEncodeFailed;
+        return encodeBase64(allocator, png[0..@as(usize, @intCast(png_len))]);
+    }
+
 };
 
 var processor: ?Processor = null;
@@ -52,6 +93,23 @@ fn processImage(ctx: *w.Context) !w.Response {
     };
     const response = ResponsePayload{ .filename = "localized.png", .mime = "image/png", .image_base64 = result };
     return w.Response.json(ctx.allocator, response);
+}
+
+
+fn processManualMask(ctx: *w.Context) !w.Response {
+    const parsed = ctx.request.parseJson(ctx.allocator, MaskRequest) catch
+        return (try w.Response.json(ctx.allocator, .{ .@"error" = "invalid_json" })).withStatus(.bad_request);
+    defer parsed.deinit();
+    const active = processor orelse return (try w.Response.json(ctx.allocator, .{ .@"error" = "worker_not_ready" })).withStatus(.service_unavailable);
+    const result = active.processMask(ctx.allocator, parsed.value) catch |err| {
+        std.log.err("manual inpainting failed: {s}", .{@errorName(err)});
+        return switch (err) {
+            error.InvalidMaskDimensions, error.InvalidMask, error.InvalidImage =>
+                (try w.Response.json(ctx.allocator, .{ .@"error" = "invalid_mask_or_image", .detail = @errorName(err) })).withStatus(.bad_request),
+            else => (try w.Response.json(ctx.allocator, .{ .@"error" = "inpainting_failed", .detail = @errorName(err) })).withStatus(.internal_server_error),
+        };
+    };
+    return w.Response.json(ctx.allocator, ResponsePayload{ .filename = "erased.png", .mime = "image/png", .image_base64 = result });
 }
 
 fn makePage(allocator: std.mem.Allocator, source: []const u8, source_width: usize, source_height: usize) !Page {
@@ -291,7 +349,9 @@ pub fn main(init: std.process.Init) !void {
     defer app.deinit();
     try app.get("/health", health);
     try app.post("/process", processImage);
+    try app.post("/inpaint", processManualMask);
     try app.withCors(.{ .allow_origin = "*", .allow_methods = "GET, POST, OPTIONS", .allow_headers = "content-type" });
     std.log.info("KokoW Zig image worker listening on http://127.0.0.1:{d}", .{port});
     try app.runWithSignals(init);
 }
+

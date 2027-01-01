@@ -3,6 +3,19 @@
   const MAX_FILES = 100;
   const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
+  const eraserPanel = document.querySelector("#eraser-panel");
+  const eraserMask = document.querySelector("#eraser-mask");
+  const eraserCursor = document.querySelector("#eraser-cursor");
+  const eraserSize = document.querySelector("#eraser-size");
+  const eraserSizeValue = document.querySelector("#eraser-size-value");
+  const eraserMode = document.querySelector("#eraser-mode");
+  const eraserSubtract = document.querySelector("#eraser-subtract");
+  const eraserApply = document.querySelector("#eraser-apply");
+  const eraserClear = document.querySelector("#eraser-clear");
+  const eraserMessage = document.querySelector("#eraser-message");
+  let maskBounds = null, brushPointer = null, lastBrushPoint = null;
+  const MAX_ERASE_PIXELS = 4 * 1024 * 1024;
+  const MAX_RASTER_REVISIONS = 12;
   const templateSave = document.querySelector("#template-save");
   const templateLoad = document.querySelector("#template-load");
   const templateAll = document.querySelector("#template-all");
@@ -258,6 +271,7 @@
     if (batchEditing) button.disabled = true;
     else if (!processing) button.disabled = !selectedFiles.length;
     if (!ready) selectionOutline.hidden = true;
+    syncEraser();
   };
 
   const updateDownloadAll = () => {
@@ -268,7 +282,7 @@
 
   const downloadAllOutputs = async () => {
     const ready = readyOutputs();
-    if (!ready.length) return;
+    if (!ready.length || batchEditing) return;
     
     downloadAll.disabled = true;
     downloadAll.textContent = "Đang tạo ZIP…";
@@ -318,7 +332,35 @@
     state.classList.toggle("active", active);
   };
 
-  const editorSnapshot = () => JSON.stringify({ layers, frame });
+  const rasterId = output => output?.rasterId ?? 0;
+  const editorSnapshot = () => JSON.stringify({ layers, frame, raster: rasterId(outputs[activeOutputIndex]) });
+  const restoreRaster = (output, id) => {
+    if (!output?.rasters || !output.rasters.has(id) || rasterId(output) === id) return;
+    output.rasterId = id;
+    output.url = output.rasters.get(id);
+    clearEraserMask();
+    result.src = output.url;
+    renderBatchResults();
+  };
+  const commitRaster = (output, url) => {
+    if (!output.rasters) { output.rasters = new Map([[0,output.url]]); output.rasterId = 0; output.nextRasterId = 1; }
+    rememberHistory();
+    const id = output.nextRasterId++;
+    output.rasters.set(id,url);
+    output.rasterId = id; output.url = url;
+    // Limit full-resolution backups. Text-only snapshots contain small numeric revision ids.
+    let bytes = Array.from(output.rasters.values()).reduce((sum,value)=>sum+value.length,0);
+    while (output.rasters.size > MAX_RASTER_REVISIONS || (bytes > 128*1024*1024 && output.rasters.size > 2)) {
+      const oldest = output.rasters.keys().next().value;
+      if (oldest === id) break;
+      bytes -= output.rasters.get(oldest).length;
+      output.rasters.delete(oldest);
+      const retained = snapshot => (JSON.parse(snapshot).raster ?? 0) !== oldest;
+      history = history.filter(retained); redoHistory = redoHistory.filter(retained);
+    }
+    result.src = url;
+    clearEraserMask(); renderBatchResults(); updateHistoryButtons(); saveActiveEditor();
+  };
 
   const updateHistoryButtons = () => {
     undoButton.disabled = history.length === 0;
@@ -341,6 +383,8 @@
 
   const restoreSnapshot = (snapshot) => {
     const parsed = JSON.parse(snapshot);
+    clearEraserMask();
+    restoreRaster(outputs[activeOutputIndex], parsed.raster ?? 0);
     layers = parsed.layers || [];
     frame = parsed.frame || { template: "none", x: null, y: null, width: null, height: null };
     selectLayer(selectedLayerId === "frame" && frame.template !== "none" ? "frame" : layers.find(layer => layer.id === selectedLayerId)?.id || layers[0]?.id || null);
@@ -350,7 +394,7 @@
   };
 
   const undo = () => {
-    if (!history.length) return;
+    if (batchEditing || !history.length) return;
     const current = editorSnapshot();
     redoHistory.push(current);
     restoreSnapshot(history.pop());
@@ -358,7 +402,7 @@
   };
 
   const redo = () => {
-    if (!redoHistory.length) return;
+    if (batchEditing || !redoHistory.length) return;
     const current = editorSnapshot();
     history.push(current);
     restoreSnapshot(redoHistory.pop());
@@ -367,17 +411,22 @@
 
   const setComposerTool = (tool) => {
     composerTool = tool;
+    if (tool === "erase") { selectLayer(null); renderLayerControls(); }
     const labels = {
       select: "Chọn lớp để di chuyển",
       text: "Click lên ảnh để thêm text",
       frame: "Click lên ảnh để thêm khung",
       pan: "Kéo để di chuyển khung nhìn",
+      erase: "Tô vùng cần xóa trên ảnh nền",
     };
     composerTools.forEach((button) => button.classList.toggle("active", button.dataset.composerTool === tool));
     composerToolLabel.textContent = labels[tool] || labels.select;
     composerCanvasHint.textContent = labels[tool] || labels.select;
     editorStatusLabel.textContent = labels[tool] || labels.select;
-    resultCanvas.style.cursor = tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair";
+    resultCanvas.style.cursor = tool === "pan" ? "grab" : tool === "select" ? "default" : tool === "erase" ? "none" : "crosshair";
+    syncEraser();
+    if (tool === "erase" && activeOutputIndex >= 0) renderComposition();
+    renderSelection();
   };
 
   const layoutCanvas = () => {
@@ -556,6 +605,7 @@
     }
   };
   const renderSelection = () => {
+    if (composerTool === "erase") { selectionOutline.hidden = true; return; }
     const layer = layers.find(item => item.id === selectedLayerId && item.visible !== false && item.text.trim());
     if (!resultCanvas.width || !resultCanvas.height) { selectionOutline.hidden = true; return; }
     const bounds = selectedLayerId === "frame" ? frameLayout(resultCanvas.width, resultCanvas.height) : layer
@@ -577,6 +627,9 @@
     editorImageSize.textContent = `${width} × ${height} px`;
     if (resultCanvas.width !== width) resultCanvas.width = width;
     if (resultCanvas.height !== height) resultCanvas.height = height;
+    if (composerTool === "erase" && width * height <= 32*1024*1024 && (eraserMask.width !== width || eraserMask.height !== height)) {
+      eraserMask.width = width; eraserMask.height = height; clearEraserMask();
+    }
     const context = resultCanvas.getContext("2d");
     context.clearRect(0, 0, width, height);
     context.drawImage(result, 0, 0, width, height);
@@ -926,6 +979,8 @@
     const output = outputs[index];
     if (!output?.url || batchEditing) return;
     if (activeOutputIndex === index) return;
+    if (maskBounds && !window.confirm("Vùng tẩy chưa áp dụng sẽ bị bỏ qua. Chuyển ảnh?")) return;
+    clearEraserMask();
     saveActiveEditor();
     document.body.classList.add("editor-active");
     activeOutputIndex = index;
@@ -993,6 +1048,11 @@
     return Math.abs(value-closest) <= tolerance ? closest : value;
   };
   const finishDrag = (event) => {
+    if (brushPointer === event.pointerId) {
+      brushPointer = null; lastBrushPoint = null;
+      if (resultCanvas.hasPointerCapture(event.pointerId)) resultCanvas.releasePointerCapture(event.pointerId);
+      syncEraser(); return;
+    }
     clearGuides();
     if (panDrag) {
       if (resultCanvas.hasPointerCapture(event.pointerId)) resultCanvas.releasePointerCapture(event.pointerId);
@@ -1008,9 +1068,193 @@
     if (transformed) renderLayerControls();
   };
 
+  // Mask is an independent display canvas: it is never included in PNG or ZIP exports.
+  function syncEraser() {
+    const active = composerTool === "erase" && activeOutputIndex >= 0;
+    eraserPanel.hidden = !active;
+    eraserMask.hidden = !active;
+    if (!active || batchEditing) eraserCursor.hidden = true;
+    eraserApply.disabled = !active || !maskBounds || processing || batchEditing || brushPointer !== null;
+    eraserClear.disabled = !maskBounds || batchEditing;
+    eraserSize.disabled = eraserMode.disabled = eraserSubtract.disabled = batchEditing;
+    if (active) {
+      selectionOutline.hidden = true;
+      textEditor.hidden = true;
+    } else if (activeOutputIndex >= 0) textEditor.hidden = false;
+  }
+  function clearEraserMask() {
+    maskBounds = null; brushPointer = null; lastBrushPoint = null;
+    eraserMask.getContext("2d").clearRect(0,0,eraserMask.width,eraserMask.height);
+    eraserCursor.hidden = true;
+    eraserMessage.textContent = "Tô lên chữ hoặc chi tiết cần xóa, rồi bấm Áp dụng.";
+    syncEraser();
+  }
+  function positionEraserCursor(point) {
+    const size = Number(eraserSize.value) || 40;
+    const w = resultCanvas.width, h = resultCanvas.height;
+    if (!w || !h || point.x < 0 || point.y < 0 || point.x > w || point.y > h) { eraserCursor.hidden=true; return; }
+    Object.assign(eraserCursor.style,{left:point.x/w*100+"%",top:point.y/h*100+"%",width:size/w*100+"%",height:size/h*100+"%"});
+    eraserCursor.hidden = false;
+  }
+  function paintEraser(from,to) {
+    const size = Number(eraserSize.value) || 40;
+    const radius = size/2, ctx = eraserMask.getContext("2d");
+    ctx.save();
+    ctx.globalCompositeOperation = eraserSubtract.checked ? "destination-out" : "source-over";
+    ctx.fillStyle = "#63ffc0"; ctx.strokeStyle = "#63ffc0"; ctx.lineWidth = size; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.moveTo(from.x,from.y); ctx.lineTo(to.x,to.y); ctx.stroke();
+    ctx.beginPath(); ctx.arc(to.x,to.y,radius,0,2*Math.PI); ctx.fill(); ctx.restore();
+    if (!eraserSubtract.checked) {
+      const box = {x1:Math.max(0,Math.floor(Math.min(from.x,to.x)-radius-1)),y1:Math.max(0,Math.floor(Math.min(from.y,to.y)-radius-1)),
+        x2:Math.min(eraserMask.width,Math.ceil(Math.max(from.x,to.x)+radius+1)),y2:Math.min(eraserMask.height,Math.ceil(Math.max(from.y,to.y)+radius+1))};
+      maskBounds = maskBounds ? {x1:Math.min(maskBounds.x1,box.x1),y1:Math.min(maskBounds.y1,box.y1),x2:Math.max(maskBounds.x2,box.x2),y2:Math.max(maskBounds.y2,box.y2)} : box;
+    }
+    positionEraserCursor(to); syncEraser();
+  }
+  // Boundary statistics determine whether the region is sufficiently flat for cheap interpolation.
+  function boundaryStats(pixels, mask, width, height) {
+    const sums=[0,0,0], squares=[0,0,0]; let count=0, selected=0, maxGradient=0;
+    for (let i=0;i<mask.length;i++) {
+      if (!mask[i]) continue;
+      selected++;
+      const x=i%width,y=Math.floor(i/width);
+      const neighbors=[x>0?i-1:-1,x+1<width?i+1:-1,y>0?i-width:-1,y+1<height?i+width:-1];
+      for (const n of neighbors) {
+        if (n<0 || mask[n]) continue;
+        count++;
+        for(let c=0;c<3;c++){ const v=pixels[n*4+c]; sums[c]+=v; squares[c]+=v*v; }
+        // Compare the next known pixel away from the mask, not the unwanted content.
+        const next=n+(n-i);
+        if(next>=0 && next<mask.length && !mask[next] && (Math.abs(n-i)===width || Math.floor(next/width)===Math.floor(n/width))) {
+          for(let c=0;c<3;c++) maxGradient=Math.max(maxGradient,Math.abs(pixels[n*4+c]-pixels[next*4+c]));
+        }
+      }
+    }
+    const mean=sums.map(v=>count?v/count:0);
+    const deviation=Math.max(...squares.map((v,c)=>count?Math.sqrt(Math.max(0,v/count-mean[c]*mean[c])):Infinity));
+    return {count,selected,mean,deviation,maxGradient};
+  }
+  // Interpolate between opposite known pixels, with the shorter span weighted more strongly.
+  // All writes are to selected pixels only; source samples are never taken from the mask.
+  function fastInpaint(pixels, mask, width, height, stats=boundaryStats(pixels,mask,width,height)) {
+    if (!stats.selected || !stats.count) throw new Error("Cần giữ lại một phần nền xung quanh vùng tẩy.");
+    const accum=new Float32Array(mask.length*4);
+    const scan=(lines,length,stride,step)=>{
+      for(let line=0;line<lines;line++){
+        let start=0;
+        while(start<length){
+          const p=line*step+start*stride;
+          if(!mask[p]){start++;continue;}
+          let end=start+1;
+          while(end<length && mask[line*step+end*stride])end++;
+          const a=start>0?line*step+(start-1)*stride:-1;
+          const b=end<length?line*step+end*stride:-1;
+          if(a>=0||b>=0){
+            const span=end-start+1,weight=1/(span+(a<0||b<0?32:0));
+            for(let k=start;k<end;k++){
+              const i=line*step+k*stride,t=(k-start+1)/span,offset=i*4;
+              for(let c=0;c<3;c++){
+                const v=a<0?pixels[b*4+c]:b<0?pixels[a*4+c]:pixels[a*4+c]*(1-t)+pixels[b*4+c]*t;
+                accum[offset+c]+=v*weight;
+              }
+              accum[offset+3]+=weight;
+            }
+          }
+          start=end;
+        }
+      }
+    };
+    scan(height,width,1,width); scan(width,height,width,1);
+    const restored=new Uint8ClampedArray(pixels);
+    for(let i=0;i<mask.length;i++)if(mask[i]){
+      const off=i*4,w=accum[off+3];
+      for(let c=0;c<3;c++)restored[off+c]=w?accum[off+c]/w:stats.mean[c];
+    }
+    return restored;
+  }
+  function chooseEraserMode(mode,stats) {
+    return mode==="auto"?(stats.deviation<=18 && stats.maxGradient<=22?"fast":"ai"):mode;
+  }
+  // Blend only the innermost mask boundary against the local interpolation, never against the removed object.
+  function compositeErased(source, generated, local, mask, width, height, ai) {
+    const restored=new Uint8ClampedArray(source);
+    for(let i=0;i<mask.length;i++)if(mask[i]){
+      const x=i%width,y=Math.floor(i/width),off=i*4;
+      const edge=ai && ((x>0&&!mask[i-1])||(x+1<width&&!mask[i+1])||(y>0&&!mask[i-width])||(y+1<height&&!mask[i+width]));
+      for(let c=0;c<3;c++)restored[off+c]=edge?generated[off+c]*.65+local[off+c]*.35:generated[off+c];
+    }
+    return restored;
+  }
+  function byteBase64(bytes) {
+    let raw="";
+    for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+    return btoa(raw);
+  }
+  async function aiInpaint(crop, mask, width, height) {
+    const response=await fetch("http://127.0.0.1:8788/inpaint",{
+      method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({image_base64:crop.toDataURL("image/png").split(",")[1],mask_base64:byteBase64(mask),width,height})
+    });
+    const payload=await response.json().catch(()=>({}));
+    if(!response.ok||payload.mime!=="image/png"||!payload.image_base64)throw new Error(payload.detail||payload.error||"Worker chưa hỗ trợ tẩy AI. Hãy build và khởi động lại worker.");
+    const image=new Image();image.src="data:image/png;base64,"+payload.image_base64;await image.decode();
+    if(image.naturalWidth!==width||image.naturalHeight!==height)throw new Error("Worker trả ảnh sai kích thước");
+    const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext("2d");ctx.drawImage(image,0,0);
+    return ctx.getImageData(0,0,width,height).data;
+  }
+  async function applyEraser() {
+    if(batchEditing||processing||brushPointer!==null||!maskBounds||!result.complete||!result.naturalWidth)return;
+    const output=outputs[activeOutputIndex];if(!output?.url)return;
+    batchEditing=true;syncWorkspace();
+    eraserMessage.textContent="Đang tái tạo nền…";
+    try {
+      // Give the UI a chance to show progress before doing CPU work.
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const width=result.naturalWidth,height=result.naturalHeight;
+      const margin=80;
+      const x=Math.max(0,maskBounds.x1-margin),y=Math.max(0,maskBounds.y1-margin);
+      const w=Math.min(width,maskBounds.x2+margin)-x,h=Math.min(height,maskBounds.y2+margin)-y;
+      if(w<1||h<1||w>4096||h>4096||w*h>MAX_ERASE_PIXELS)throw new Error("Vùng tẩy quá lớn. Hãy chia thành nhiều lượt nhỏ (tối đa 4 MP mỗi lượt).");
+      const marked=eraserMask.getContext("2d").getImageData(x,y,w,h).data;
+      const mask=new Uint8Array(w*h);
+      for(let i=0;i<mask.length;i++)mask[i]=marked[i*4+3]>0?255:0;
+      const crop=document.createElement("canvas");crop.width=w;crop.height=h;
+      const ctx=crop.getContext("2d",{willReadFrequently:true});ctx.drawImage(result,x,y,w,h,0,0,w,h);
+      const imageData=ctx.getImageData(0,0,w,h),stats=boundaryStats(imageData.data,mask,w,h);
+      if(!stats.selected){clearEraserMask();return;}
+      if(!stats.count)throw new Error("Cần để lại nền xung quanh vùng tẩy.");
+      const chosen=chooseEraserMode(eraserMode.value||"auto",stats);
+      const local=fastInpaint(imageData.data,mask,w,h,stats);
+      const generated=chosen==="ai"?await aiInpaint(crop,mask,w,h):local;
+      imageData.data.set(compositeErased(imageData.data,generated,local,mask,w,h,chosen==="ai"));
+      // Recombine the edited crop with the original background, not the text/frame compositor.
+      const full=document.createElement("canvas");full.width=width;full.height=height;
+      const fullCtx=full.getContext("2d");fullCtx.drawImage(result,0,0);
+      fullCtx.putImageData(imageData,x,y);
+      const url=full.toDataURL("image/png");
+      if(!url.startsWith("data:image/png;base64,"))throw new Error("Không thể xuất ảnh đã tẩy");
+      commitRaster(output,url);
+      eraserMessage.textContent=chosen==="ai"?"Đã tẩy bằng LaMa.":"Đã tẩy nhanh bằng nội suy nền.";
+      setStatus(eraserMessage.textContent);
+    }catch(error){
+      eraserMessage.textContent=error.message||"Không thể tẩy vùng ảnh.";setStatus(eraserMessage.textContent,true);
+    }finally{batchEditing=false;syncWorkspace();}
+  }
+  eraserSize.addEventListener("input",()=>{eraserSizeValue.textContent=eraserSize.value+" px";});
+  eraserClear.addEventListener("click",clearEraserMask);
+  eraserApply.addEventListener("click",applyEraser);
+
   resultCanvas.addEventListener("pointerdown", (event) => {
     if (batchEditing || !resultCanvas.width) return;
     const point = canvasPoint(event);
+    if (composerTool === "erase") {
+      if (processing || !result.complete || !result.naturalWidth || brushPointer !== null || event.button !== 0) return;
+      if (resultCanvas.width * resultCanvas.height > 32*1024*1024) { eraserMessage.textContent = "Ảnh quá lớn để tẩy trực tiếp (giới hạn 32 MP)."; return; }
+      brushPointer = event.pointerId; lastBrushPoint = point;
+      paintEraser(point, point);
+      resultCanvas.setPointerCapture(event.pointerId); event.preventDefault(); return;
+    }
     if (composerTool === "pan") {
       panDrag = { x: event.clientX, y: event.clientY, left: resultMedia.scrollLeft, top: resultMedia.scrollTop };
       resultCanvas.setPointerCapture(event.pointerId);
@@ -1066,6 +1310,11 @@
   });
 
   resultCanvas.addEventListener("pointermove", (event) => {
+    if (composerTool === "erase") {
+      const point = canvasPoint(event); positionEraserCursor(point);
+      if (brushPointer === event.pointerId && !batchEditing) { paintEraser(lastBrushPoint, point); lastBrushPoint = point; event.preventDefault(); }
+      return;
+    }
     if (panDrag) {
       resultMedia.scrollLeft = panDrag.left - (event.clientX - panDrag.x);
       resultMedia.scrollTop = panDrag.top - (event.clientY - panDrag.y);
@@ -1110,8 +1359,10 @@
   });
   resultCanvas.addEventListener("pointerup", finishDrag);
   resultCanvas.addEventListener("pointercancel", finishDrag);
-  resultCanvas.addEventListener("lostpointercapture", () => { drag = null; panDrag = null; clearGuides(); resultCanvas.classList.remove("is-dragging"); });
+  resultCanvas.addEventListener("lostpointercapture", () => { drag = null; panDrag = null; brushPointer = null; lastBrushPoint = null; clearGuides(); resultCanvas.classList.remove("is-dragging"); });
+  resultCanvas.addEventListener("pointerleave", () => { eraserCursor.hidden = true; });
   resultCanvas.addEventListener("dblclick", event => {
+    if (composerTool === "erase") return;
     const hit = findTarget(canvasPoint(event));
     if (hit?.kind !== "text" || hit.layer.locked) return;
     selectLayer(hit.layer.id);
@@ -1138,7 +1389,9 @@
     if (activeOutputIndex < 0 || batchEditing || event.target?.closest?.("input,textarea,select,[contenteditable]")) return;
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
-    if (command && key === "z") { event.preventDefault(); event.shiftKey ? redo() : undo(); }
+    if (!command && key === "e") { event.preventDefault(); setComposerTool("erase"); }
+    else if (key === "escape" && composerTool === "erase") { event.preventDefault(); clearEraserMask(); }
+    else if (command && key === "z") { event.preventDefault(); event.shiftKey ? redo() : undo(); }
     else if (command && key === "y") { event.preventDefault(); redo(); }
     else if (command && key === "c" && selectedText().length) { event.preventDefault(); copySelected(); }
     else if (command && key === "v" && layerClipboard.length) { event.preventDefault(); pasteSelected(); }
@@ -1289,7 +1542,7 @@
         const {width,height} = await imageDimensions(output);
         const editor = scaleTemplate(template,width,height);
         const previous = output.editor || {layers:[],frame:{template:"none",x:null,y:null,width:null,height:null}};
-        editor.history = [...(previous.history || []),JSON.stringify({layers:previous.layers,frame:previous.frame})].slice(-100);
+        editor.history = [...(previous.history || []),JSON.stringify({layers:previous.layers,frame:previous.frame,raster:rasterId(output)})].slice(-100);
         staged.push({output,editor});
       }
       staged.forEach(({output,editor}) => { output.editor = editor; });
@@ -1308,7 +1561,7 @@
       if (!editor) continue;
       const matches = editor.layers.filter(layer => !layer.locked && layer.text.includes(from));
       if (!matches.length) continue;
-      editor.history = [...(editor.history || []),JSON.stringify({layers:editor.layers,frame:editor.frame})].slice(-100);
+      editor.history = [...(editor.history || []),JSON.stringify({layers:editor.layers,frame:editor.frame,raster:rasterId(output)})].slice(-100);
       editor.redoHistory = [];
       matches.forEach(layer => { layer.text = layer.text.split(from).join(to).slice(0,4000); count++; });
     }
@@ -1393,6 +1646,7 @@
       return;
     }
     releaseQueuePreviewUrls();
+    clearEraserMask();
     selectedFiles = valid.slice(0, MAX_FILES);
     document.body.classList.add("has-images");
     previewIndex = 0;
@@ -1435,6 +1689,7 @@
 
   const resetSelection = () => {
     if (processing || batchEditing) return;
+    clearEraserMask();
     document.body.classList.remove("has-images");
     releasePreviewUrl();
     releaseQueuePreviewUrls();
@@ -1570,7 +1825,7 @@
     if (!document.body.classList.contains("editor-active")) editorImageSize.textContent = `${preview.naturalWidth} × ${preview.naturalHeight} px`;
   });
   download.addEventListener("click", event => {
-    if (!result.complete || !result.naturalWidth || activeOutputIndex < 0) { event.preventDefault(); return; }
+    if (batchEditing || !result.complete || !result.naturalWidth || activeOutputIndex < 0) { event.preventDefault(); return; }
     try {
       renderComposition();
       download.href = resultCanvas.toDataURL("image/png");
@@ -1582,6 +1837,7 @@
 
   button.addEventListener("click", async () => {
     if (!selectedFiles.length || processing || batchEditing) return;
+    clearEraserMask();
     processing = true;
     button.disabled = true;
     processLabel.textContent = mode === "clean" ? "Đang làm sạch…" : "Đang mở ảnh…";
@@ -1670,4 +1926,5 @@
   refreshTemplates();
   syncWorkspace();
 })();
+
 

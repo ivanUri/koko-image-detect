@@ -13,17 +13,51 @@ const nodes=new Map();
 const document={addEventListener(){},body:new Node(),querySelector(s){if(!nodes.has(s))nodes.set(s,new Node());return nodes.get(s)},querySelectorAll(){return []},createElement(){return new Node()}};
 const store=new Map(); const localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)};
 const context={localStorage,document,console,crypto:require('node:crypto').webcrypto,TextEncoder,Uint8Array,DataView,Blob,atob,URL,Image:Node,window:{matchMedia:()=>({matches:false}),confirm:()=>true},setTimeout,clearTimeout};
-let source=fs.readFileSync(process.env.KOKOW_TEST_JS || path.join(__dirname,'../src/assets/images.js'),'utf8').replace(/\}\)\(\);\s*$/, 'globalThis.test={setOutputs(v){outputs=v},getOutputs(){return outputs},showOutput,saveActiveEditor,exportOutput,getLayers(){return layers},getFrame(){return frame},setFrame(v){frame=v},undo,redo,rememberHistory,writeZip,crc32,setProgress,createLayer,selectLayer,duplicateSelected,deleteSelected,reorderSelected,scaleTemplate,currentTemplate,applyAll,editSelected,layerLayout,drawLayer,findTarget,cleanLayer,validateTemplate,replaceBatch,openProject};})();');
+let source=fs.readFileSync(process.env.KOKOW_TEST_JS || path.join(__dirname,'../src/assets/images.js'),'utf8').replace(/\}\)\(\);\s*$/, 'globalThis.test={setOutputs(v){outputs=v},getOutputs(){return outputs},showOutput,saveActiveEditor,exportOutput,getLayers(){return layers},getFrame(){return frame},setFrame(v){frame=v},undo,redo,rememberHistory,writeZip,crc32,setProgress,createLayer,selectLayer,duplicateSelected,deleteSelected,reorderSelected,scaleTemplate,currentTemplate,applyAll,editSelected,layerLayout,drawLayer,findTarget,cleanLayer,validateTemplate,replaceBatch,openProject,boundaryStats,fastInpaint,chooseEraserMode,compositeErased,commitRaster};})();');
 vm.createContext(context);vm.runInContext(source,context);
 const t=context.test;
 (async()=>{
+ // Synthetic gradient: affected pixels should recover the original linear gradient,
+ // and pixels outside the mask (including transparency) must remain exactly identical.
+ const W=24,H=18,original=new Uint8ClampedArray(W*H*4),mask=new Uint8Array(W*H);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+   const i=y*W+x;original.set([80+x*2+y,100+x+y,130+y,200+x],i*4);
+   if((x>=8&&x<=13&&y>=5&&y<=11)||(x===0&&y>=4&&y<=6))mask[i]=255;
+ }
+ const damaged=new Uint8ClampedArray(original);
+ for(let i=0;i<mask.length;i++)if(mask[i])damaged.set([0,0,0,original[i*4+3]],i*4);
+ const stats=t.boundaryStats(damaged,mask,W,H);
+ assert.equal(t.chooseEraserMode('auto',stats),'fast');
+ const repaired=t.fastInpaint(damaged,mask,W,H,stats);
+ for(let i=0;i<mask.length;i++){
+   assert.equal(repaired[i*4+3],damaged[i*4+3]);
+   for(let c=0;c<3;c++){
+     if(!mask[i])assert.equal(repaired[i*4+c],damaged[i*4+c]);
+     else assert.ok(Math.abs(repaired[i*4+c]-original[i*4+c])<=4);
+   }
+ }
+ const texture=new Uint8ClampedArray(damaged);
+ for(let i=0;i<mask.length;i++)if(!mask[i])texture.set([i%2?0:255,0,0,255],i*4);
+ assert.equal(t.chooseEraserMode('auto',t.boundaryStats(texture,mask,W,H)),'ai');
+ assert.throws(()=>t.fastInpaint(damaged,new Uint8Array(mask.length).fill(255),W,H));
+ const fakeAI=new Uint8ClampedArray(damaged.length).fill(240);
+ const composed=t.compositeErased(damaged,fakeAI,repaired,mask,W,H,true);
+ for(let i=0;i<mask.length;i++)for(let c=0;c<4;c++)if(!mask[i]||c===3)assert.equal(composed[i*4+c],damaged[i*4+c]);
  const url=createCanvas(120,120).toDataURL('image/png');
  t.setOutputs([{url,file:{name:'a.png'}},{url,file:{name:'b.png'}}]);
  t.showOutput(0,false);t.getLayers()[0].text='first';
+ const erasedUrl='data:image/png;base64,AQ==';
+ t.commitRaster(t.getOutputs()[0],erasedUrl);
+ assert.equal(t.getOutputs()[0].url,erasedUrl);
+ t.undo();assert.equal(t.getOutputs()[0].url,url);assert.equal(t.getLayers()[0].text,'first');
+ t.redo();assert.equal(t.getOutputs()[0].url,erasedUrl);
+ t.showOutput(1,false);assert.equal(t.getOutputs()[1].url,url);t.showOutput(0,false);
+ assert.equal(t.getOutputs()[0].url,erasedUrl);
+
  t.rememberHistory();t.getLayers()[0].text='changed';t.undo();assert.equal(t.getLayers()[0].text,'first');t.redo();assert.equal(t.getLayers()[0].text,'changed');
  t.editSelected('font','Georgia');t.editSelected('angle',45);t.editSelected('tracking',2);t.editSelected('background',true);t.editSelected('underline',true);
- const original=t.getLayers()[0];t.duplicateSelected();assert.equal(t.getLayers().length,2);assert.equal(t.getLayers()[1].font,'Georgia');assert.notEqual(t.getLayers()[1].id,original.id);t.deleteSelected();assert.equal(t.getLayers().length,1);
- const template=t.currentTemplate(), scaled=t.scaleTemplate(template,240,360);assert.equal(scaled.layers[0].size,original.size*2);assert.equal(scaled.layers[0].angle,45);assert.equal(scaled.layers[0].tracking,4);
+ const originalLayer=t.getLayers()[0];t.duplicateSelected();assert.equal(t.getLayers().length,2);assert.equal(t.getLayers()[1].font,'Georgia');assert.notEqual(t.getLayers()[1].id,originalLayer.id);t.deleteSelected();assert.equal(t.getLayers().length,1);
+ const template=t.currentTemplate(), scaled=t.scaleTemplate(template,240,360);assert.equal(scaled.layers[0].size,originalLayer.size*2);assert.equal(scaled.layers[0].angle,45);assert.equal(scaled.layers[0].tracking,4);
  assert.throws(()=>t.validateTemplate({version:1,width:0,height:1,layers:[]}));
  t.setFrame({template:'outline' ,x:null,y:null,width:null,height:null});
  t.showOutput(1,false);t.getLayers()[0].text='second';
@@ -40,5 +74,6 @@ const t=context.test;
  assert.equal(t.getOutputs().length,1);assert.equal(t.getLayers()[0].text,'imported');assert.equal(t.getLayers()[0].angle,30);
  const previous=t.getOutputs();await t.openProject({name:'invalid.json',size:100,text:async()=>JSON.stringify({...project,images:[{name:'x',url:'https://example.invalid/image.png'}]})});
  assert.equal(t.getOutputs(),previous);
- console.log('PASS: typography, copy/delete, undo/redo, proportional templates, batch apply/replace, project validation/open, PNG path, ZIP structure, progress');
+ console.log('PASS: gradient fill, mask/alpha preservation, auto mode, raster undo/redo; typography, copy/delete, undo/redo, proportional templates, batch apply/replace, project validation/open, PNG path, ZIP structure, progress');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
