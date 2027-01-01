@@ -3,6 +3,22 @@
   const MAX_FILES = 100;
   const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
+  const templateSave = document.querySelector("#template-save");
+  const templateLoad = document.querySelector("#template-load");
+  const templateAll = document.querySelector("#template-all");
+  const projectSave = document.querySelector("#project-save");
+  const projectOpen = document.querySelector("#project-open");
+  const projectInput = document.querySelector("#project-input");
+  const templateName = document.querySelector("#template-name");
+  const templateList = document.querySelector("#template-list");
+  const templateDelete = document.querySelector("#template-delete");
+  const replaceFrom = document.querySelector("#replace-from");
+  const replaceTo = document.querySelector("#replace-to");
+  const replaceAll = document.querySelector("#replace-all");
+  const inlineText = document.querySelector("#inline-text");
+  const TEMPLATE_KEY = "kokow.text.templates.v1";
+  const MAX_PROJECT_BYTES = 128 * 1024 * 1024;
+
   const cleanModeButton = document.querySelector("#clean-mode-button");
   const textModeButton = document.querySelector("#text-mode-button");
   const modeNote = document.querySelector("#mode-note");
@@ -84,8 +100,38 @@
   let frame = { template: "none", x: null, y: null, width: null, height: null };
   let drag = null;
   let panDrag = null;
+  let selectedIds = new Set();
+  let layerClipboard = [];
+  let batchEditing = false;
+  const FONT_FAMILIES = ["Arial", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Times New Roman", "Courier New", "sans-serif", "serif"];
+  const textDefaults = {
+    font: "Arial", weight: 600, italic: false, underline: false, align: "center",
+    tracking: 0, leading: 1.2, angle: 0, opacity: 100, stroke: "#000000", strokeWidth: 2,
+    shadow: true, shadowColor: "#000000", shadowBlur: 4, shadowX: 0, shadowY: 2,
+    background: false, backgroundColor: "#000000", padding: 8, locked: false
+  };
+  const styleOf = layer => ({ ...textDefaults, ...layer });
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const selectedText = () => layers.filter(layer => selectedIds.has(layer.id) || layer.id === selectedLayerId);
+  const selectLayer = (id, additive = false) => {
+    if (!additive || id === "frame") selectedIds.clear();
+    if (id && id !== "frame") {
+      if (additive && selectedIds.has(id)) selectedIds.delete(id);
+      else selectedIds.add(id);
+    }
+    selectedLayerId = id === "frame" ? id : selectedIds.has(id) ? id : Array.from(selectedIds).at(-1) || null;
+  };
+  const rerenderEditor = () => { renderLayerControls(); renderComposition(); };
+  const editSelected = (key, value) => {
+    const targets = selectedText().filter(layer => !layer.locked);
+    if (!targets.length || batchEditing) return;
+    rememberHistory();
+    targets.forEach(layer => { layer[key] = value; });
+    renderComposition();
+  };
 
   const createLayer = () => ({
+    ...textDefaults,
     id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
     text: "",
     size: 48,
@@ -194,9 +240,23 @@
   const syncWorkspace = () => {
     const ready = activeOutputIndex >= 0 && Boolean(outputs[activeOutputIndex]?.url);
     inspectorEmpty.hidden = ready;
+    properties.inert = batchEditing;
+    layersContainer.inert = batchEditing;
+    addLineButton.disabled = batchEditing;
+    frameTemplate.disabled = batchEditing;
+    undoButton.disabled = batchEditing || !history.length;
+    redoButton.disabled = batchEditing || !redoHistory.length;
     canvasSheet.hidden = !ready;
-    for (const control of [...composerTools, zoomOutButton, zoomInButton, fitButton, editorRunButton]) control.disabled = !ready;
-    for (const control of [cleanModeButton, textModeButton, browseFilesButton, browseFolderButton, clearButton]) control.disabled = processing;
+    for (const control of [...composerTools, zoomOutButton, zoomInButton, fitButton, editorRunButton]) control.disabled = !ready || batchEditing;
+    for (const control of [cleanModeButton, textModeButton, browseFilesButton, browseFolderButton, clearButton, projectOpen]) control.disabled = processing || batchEditing;
+    projectSave.disabled = !ready || processing || batchEditing;
+    templateSave.disabled = !ready || batchEditing;
+    templateLoad.disabled = !ready || batchEditing || !templateList.value;
+    templateDelete.disabled = batchEditing || !templateList.value;
+    templateAll.disabled = !ready || processing || batchEditing || readyOutputs().length < 2;
+    replaceAll.disabled = !ready || processing || batchEditing;
+    if (batchEditing) button.disabled = true;
+    else if (!processing) button.disabled = !selectedFiles.length;
     if (!ready) selectionOutline.hidden = true;
   };
 
@@ -268,6 +328,7 @@
   const rememberHistory = () => {
     const snapshot = editorSnapshot();
     if (history[history.length - 1] !== snapshot) history.push(snapshot);
+    if (history.length > 100) history.shift();
     redoHistory = [];
     updateHistoryButtons();
   };
@@ -282,7 +343,7 @@
     const parsed = JSON.parse(snapshot);
     layers = parsed.layers || [];
     frame = parsed.frame || { template: "none", x: null, y: null, width: null, height: null };
-    selectedLayerId = selectedLayerId === "frame" && frame.template !== "none" ? "frame" : layers.find(layer => layer.id === selectedLayerId)?.id || layers[0]?.id || null;
+    selectLayer(selectedLayerId === "frame" && frame.template !== "none" ? "frame" : layers.find(layer => layer.id === selectedLayerId)?.id || layers[0]?.id || null);
     frameTemplate.value = frame.template;
     renderLayerControls();
     renderComposition();
@@ -357,53 +418,64 @@
     else context.rect(x, y, width, height);
   };
 
-  const wrapText = (context, value, maxWidth) => {
-    const lines = [];
-    let line = "";
-    for (const character of Array.from(value)) {
-      if (character === "\n") {
-        lines.push(line);
-        line = "";
-        continue;
-      }
-      const next = line + character;
-      if (line && context.measureText(next).width > maxWidth) {
-        lines.push(line);
-        line = character;
-      } else line = next;
-    }
-    if (line || lines.length === 0) lines.push(line);
-    return lines;
+  const fontFor = (style, size) => `${style.italic ? "italic " : ""}${style.weight} ${size}px "${FONT_FAMILIES.includes(style.font) ? style.font : "Arial"}", sans-serif`;
+  const graphemes = value => typeof Intl.Segmenter === "function"
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value), item => item.segment)
+    : Array.from(value);
+  const trackedWidth = (context, value, tracking) => {
+    if (!tracking) return context.measureText(value).width;
+    const chars = graphemes(value);
+    return Math.max(0, chars.reduce((total, char) => total + context.measureText(char).width, 0) + Math.max(0, chars.length - 1) * tracking);
   };
-
+  const wrapText = (context, value, maxWidth, tracking = 0) => {
+    const lines = [];
+    for (const paragraph of value.split("\n")) {
+      let line = "";
+      for (const word of paragraph.match(/\S+|\s+/g) || []) {
+        if (line && trackedWidth(context, line + word, tracking) > maxWidth) {
+          lines.push(line.trimEnd());
+          line = "";
+        }
+        for (const char of graphemes(line ? word : word.trimStart())) {
+          if (line && trackedWidth(context, line + char, tracking) > maxWidth) { lines.push(line.trimEnd()); line = ""; }
+          line += char;
+        }
+      }
+      lines.push(line.trimEnd());
+    }
+    return lines.length ? lines : [""];
+  };
   const layerLayout = (context, layer, width, height, index) => {
-    const size = clamp(Number(layer.size) || 48, 12, 240);
-    context.font = `600 ${size}px Arial, "Segoe UI", sans-serif`;
-    const margin = Math.max(24, Math.round(Math.min(width, height) * .035));
-    const lineHeight = Math.round(size * 1.2);
-    const lines = wrapText(context, layer.text.trim(), width - margin * 2);
-    const lineWidths = lines.map((line) => context.measureText(line).width);
-    const blockHeight = lines.length * lineHeight;
-    if (layer.x === null) layer.x = width / 2;
-    if (layer.y === null) layer.y = height * .82 - index * lineHeight * 1.45;
-    return {
-      size,
-      lines,
-      lineHeight,
-      top: layer.y - blockHeight / 2,
-      left: layer.x - Math.max(...lineWidths, 1) / 2,
-      right: layer.x + Math.max(...lineWidths, 1) / 2,
-      bottom: layer.y + blockHeight / 2,
-    };
+    const style = styleOf(layer);
+    const size = clamp(Number(layer.size) || 48, 6, 2000);
+    context.font = fontFor(style, size);
+    const margin = Math.max(2, Math.round(Math.min(width, height) * .025));
+    const tracking = Math.max(-size * .3, Number(style.tracking) || 0);
+    const lineHeight = Math.max(1, size * clamp(Number(style.leading) || 1.2, .7, 4));
+    const lines = wrapText(context, layer.text, Math.max(size, width - margin * 2), tracking);
+    const lineWidths = lines.map(line => trackedWidth(context, line, tracking));
+    const padding = style.background ? Number(style.padding) || 0 : 0;
+    const blockHeight = Math.max(size, lines.length * lineHeight) + padding * 2;
+    const blockWidth = Math.max(size / 2, ...lineWidths) + padding * 2;
+    if (layer.x == null) layer.x = width / 2;
+    if (layer.y == null) layer.y = clamp(height * .82 - index * lineHeight * 1.45, 0, height);
+    return { size, style, tracking, lines, lineWidths, lineHeight, padding, blockWidth, blockHeight,
+      top: layer.y - blockHeight / 2, left: layer.x - blockWidth / 2,
+      right: layer.x + blockWidth / 2, bottom: layer.y + blockHeight / 2 };
+  };
+  const localPoint = (point, layer) => {
+    const a = -(Number(layer.angle) || 0) * Math.PI / 180;
+    const dx = point.x - layer.x, dy = point.y - layer.y;
+    return { x: layer.x + dx * Math.cos(a) - dy * Math.sin(a), y: layer.y + dx * Math.sin(a) + dy * Math.cos(a) };
   };
 
   const frameLayout = (width, height) => {
     if (frame.template === "none") return null;
-    if (frame.x === null) {
+    if (frame.x === null || frame.y === null || frame.width === null || frame.height === null) {
       frame.x = width / 2;
       frame.y = frame.template === "outline" ? height / 2 : height * .78;
       frame.width = frame.template === "outline" ? width * .9 : width * .78;
-      frame.height = frame.template === "outline" ? height * .9 : Math.max(150, height * .14);
+      frame.height = frame.template === "outline" ? height * .9 : Math.min(height * .9, Math.max(150, height * .14));
     }
     return { left: frame.x - frame.width / 2, top: frame.y - frame.height / 2, right: frame.x + frame.width / 2, bottom: frame.y + frame.height / 2 };
   };
@@ -434,37 +506,69 @@
   };
 
   const drawLayer = (context, layer, layout) => {
-    const { size, lines, lineHeight, top } = layout;
+    const { size, style, tracking, lines, lineWidths, lineHeight, padding, blockWidth, blockHeight } = layout;
     context.save();
-    context.font = `600 ${size}px Arial, "Segoe UI", sans-serif`;
-    context.textAlign = "center";
+    context.translate(layer.x, layer.y);
+    context.rotate((Number(style.angle) || 0) * Math.PI / 180);
+    context.globalAlpha = clamp(Number(style.opacity) / 100, 0, 1);
+    if (style.background) {
+      context.fillStyle = style.backgroundColor;
+      context.fillRect(-blockWidth / 2, -blockHeight / 2, blockWidth, blockHeight);
+    }
+    context.font = fontFor(style, size);
+    context.textAlign = "left";
     context.textBaseline = "middle";
     context.lineJoin = "round";
-    context.lineWidth = Math.max(2, size * .065);
-    context.strokeStyle = "rgba(0, 0, 0, .52)";
+    context.lineWidth = Math.max(.01, Number(style.strokeWidth) || 0);
+    context.strokeStyle = style.stroke;
     context.fillStyle = layer.color;
-    context.shadowColor = "rgba(0, 0, 0, .24)";
-    context.shadowBlur = Math.max(2, size * .08);
-    context.shadowOffsetY = Math.max(1, size * .03);
+    if (style.shadow) {
+      context.shadowColor = style.shadowColor;
+      context.shadowBlur = style.shadowBlur;
+      context.shadowOffsetX = style.shadowX;
+      context.shadowOffsetY = style.shadowY;
+    }
     lines.forEach((line, index) => {
-      const y = top + lineHeight / 2 + index * lineHeight;
-      context.strokeText(line, layer.x, y);
-      context.fillText(line, layer.x, y);
+      const lineWidth = lineWidths[index];
+      const y = -blockHeight / 2 + padding + lineHeight / 2 + lineHeight * index;
+      let x = style.align === "left" ? -blockWidth / 2 + padding : style.align === "right" ? blockWidth / 2 - padding - lineWidth : -lineWidth / 2;
+      const start = x;
+      const draw = value => {
+        if (style.strokeWidth > 0) context.strokeText(value, x, y);
+        context.fillText(value, x, y);
+      };
+      if (tracking) {
+        for (const char of graphemes(line)) { draw(char); x += context.measureText(char).width + tracking; }
+      } else draw(line);
+      if (style.underline) context.fillRect(start, y + size * .5, lineWidth, Math.max(1, size / 18));
     });
     context.restore();
   };
 
+  const outlineHandles = () => {
+    if (selectionOutline.children.length) return;
+    for (const name of ["nw", "n", "ne", "w", "e", "sw", "s", "se", "rotate"]) {
+      const handle = document.createElement("span");
+      handle.className = "transform-handle handle-" + name;
+      handle.dataset.handle = name;
+      handle.addEventListener("pointerdown", event => startTransform(event, name));
+      selectionOutline.append(handle);
+    }
+  };
   const renderSelection = () => {
     const layer = layers.find(item => item.id === selectedLayerId && item.visible !== false && item.text.trim());
     if (!resultCanvas.width || !resultCanvas.height) { selectionOutline.hidden = true; return; }
     const bounds = selectedLayerId === "frame" ? frameLayout(resultCanvas.width, resultCanvas.height) : layer
       ? layerLayout(resultCanvas.getContext("2d"), layer, resultCanvas.width, resultCanvas.height, layers.indexOf(layer)) : null;
     if (!bounds) { selectionOutline.hidden = true; return; }
+    outlineHandles();
     const w = resultCanvas.width, h = resultCanvas.height;
     Object.assign(selectionOutline.style, {
       left: (bounds.left / w * 100) + "%", top: (bounds.top / h * 100) + "%",
-      width: ((bounds.right - bounds.left) / w * 100) + "%", height: ((bounds.bottom - bounds.top) / h * 100) + "%"
+      width: ((bounds.right - bounds.left) / w * 100) + "%", height: ((bounds.bottom - bounds.top) / h * 100) + "%",
+      transform: `rotate(${layer?.angle || 0}deg)`
     });
+    selectionOutline.classList.toggle("transformable", Boolean(layer && !layer.locked && selectedText().length === 1));
     selectionOutline.hidden = false;
   };
   const renderComposition = () => {
@@ -487,7 +591,10 @@
   const saveActiveEditor = () => {
     const output = outputs[activeOutputIndex];
     if (!output?.url) return;
-    output.editor = JSON.parse(JSON.stringify({ layers, frame, selectedLayerId, history, redoHistory, composerZoom }));
+    output.editor = clone({ layers, frame, selectedLayerId, history, redoHistory, composerZoom });
+    if (result.complete && result.naturalWidth) {
+      output.width = result.naturalWidth; output.height = result.naturalHeight;
+    }
   };
 
   const exportOutput = async (output) => {
@@ -522,14 +629,15 @@
     layerCount.textContent = `${layers.length + (frame.template !== "none" ? 1 : 0)} lớp`;
     layers.forEach((layer, index) => {
       const row = document.createElement("div");
-      row.className = `text-layer-row${layer.id === selectedLayerId ? " active" : ""}`;
+      const selected = selectedIds.has(layer.id) || layer.id === selectedLayerId;
+      row.className = `text-layer-row${selected ? " active" : ""}`;
       const select = document.createElement("button");
       select.type = "button";
       select.className = "layer-select";
       select.textContent = "T  " + (layer.text.trim() || `Dòng chữ ${index + 1}`);
       select.title = layer.text || "Chọn lớp chữ";
-      select.setAttribute("aria-pressed", String(layer.id === selectedLayerId));
-      select.addEventListener("click", () => { selectedLayerId = layer.id; renderLayerControls(); renderSelection(); });
+      select.setAttribute("aria-pressed", String(selected));
+      select.addEventListener("click", event => { selectLayer(layer.id, event.shiftKey); renderLayerControls(); renderSelection(); });
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.className = "layer-toggle";
@@ -540,6 +648,10 @@
       toggle.addEventListener("click", () => {
         rememberHistory(); layer.visible = layer.visible === false; renderLayerControls(); renderComposition();
       });
+      const lock = document.createElement("button");
+      lock.className = "layer-toggle"; lock.type = "button"; lock.textContent = layer.locked ? "🔒" : "🔓";
+      lock.title = layer.locked ? "Mở khóa" : "Khóa lớp"; lock.setAttribute("aria-label", lock.title);
+      lock.addEventListener("click", () => { rememberHistory(); layer.locked = !layer.locked; rerenderEditor(); });
       const remove = document.createElement("button");
       remove.className = "layer-remove";
       remove.type = "button";
@@ -547,12 +659,15 @@
       remove.title = "Xóa lớp chữ";
       remove.setAttribute("aria-label", "Xóa lớp chữ");
       remove.addEventListener("click", () => {
+        if (layer.locked) return;
         rememberHistory();
         layers = layers.filter(item => item.id !== layer.id);
-        if (selectedLayerId === layer.id) selectedLayerId = layers.at(-1)?.id || null;
+        selectedIds.delete(layer.id);
+        if (selectedLayerId === layer.id) selectLayer(layers.at(-1)?.id || null);
         renderLayerControls(); renderComposition();
       });
-      row.append(select, toggle, remove);
+      remove.disabled = Boolean(layer.locked);
+      row.append(select, toggle, lock, remove);
       layersContainer.append(row);
     });
     if (frame.template !== "none") {
@@ -561,7 +676,7 @@
       const select = document.createElement("button");
       select.type = "button"; select.className = "layer-select"; select.textContent = "□  Khung";
       select.setAttribute("aria-pressed", String(selectedLayerId === "frame"));
-      select.addEventListener("click", () => { selectedLayerId = "frame"; renderLayerControls(); renderSelection(); });
+      select.addEventListener("click", () => { selectLayer("frame"); renderLayerControls(); renderSelection(); });
       const remove = document.createElement("button");
       remove.type = "button"; remove.className = "layer-remove"; remove.textContent = "×"; remove.setAttribute("aria-label", "Xóa khung");
       remove.addEventListener("click", () => {
@@ -574,37 +689,105 @@
     const layer = layers.find(item => item.id === selectedLayerId);
     properties.hidden = !layer;
     if (!layer) return;
+    const style = styleOf(layer);
     const heading = document.createElement("h3");
-    heading.textContent = "Chỉnh sửa chữ";
-    const text = document.createElement("input");
-    text.className = "layer-input"; text.type = "text"; text.maxLength = 120;
+    heading.textContent = selectedText().length > 1 ? `Chỉnh ${selectedText().length} lớp` : "Chỉnh sửa chữ";
+    const text = document.createElement("textarea");
+    text.className = "layer-input"; text.rows = 3; text.maxLength = 4000;
     text.placeholder = "Nhập nội dung chữ…"; text.value = layer.text;
     text.setAttribute("aria-label", "Nội dung chữ");
-    const size = document.createElement("input");
-    size.type = "number"; size.min = "12"; size.max = "240"; size.value = String(layer.size);
-    size.className = "layer-size";
-    const color = document.createElement("input");
-    color.type = "color"; color.value = layer.color; color.className = "layer-color";
-    const field = (name, input) => {
-      const label = document.createElement("label");
-      label.append(name, input); return label;
-    };
-    const grid = document.createElement("div"); grid.className = "property-grid";
-    grid.append(field("Cỡ chữ (px)", size), field("Màu chữ", color));
+    text.disabled = layer.locked || selectedText().length > 1;
     text.addEventListener("input", () => {
       rememberHistory(); layer.text = text.value;
       const active = layersContainer.querySelector(".text-layer-row.active .layer-select");
       if (active) active.textContent = "T  " + (layer.text.trim() || "Dòng chữ");
       renderComposition();
     });
-    size.addEventListener("input", () => { rememberHistory(); layer.size = clamp(Number.parseInt(size.value, 10) || 48, 12, 240); renderComposition(); });
-    color.addEventListener("input", () => { rememberHistory(); layer.color = color.value; renderComposition(); });
-    properties.append(heading, text, grid);
+    const field = (name, input) => {
+      const label = document.createElement("label"); label.append(name, input); return label;
+    };
+    const control = (key, type, options = {}) => {
+      const input = document.createElement(type === "select" ? "select" : "input");
+      if (type === "select") {
+        options.values.forEach(([value, label]) => {
+          const option = document.createElement("option"); option.value = String(value); option.textContent = label; input.append(option);
+        });
+      } else {
+        input.type = type;
+        if (type === "number") { input.min = options.min; input.max = options.max; input.step = options.step || 1; }
+      }
+      if (type === "checkbox") input.checked = Boolean(style[key]);
+      else input.value = String(style[key] ?? "");
+      input.disabled = selectedText().every(item => item.locked);
+      input.addEventListener(type === "number" || type === "color" ? "input" : "change", () => {
+        let value = type === "checkbox" ? input.checked : options.numeric ? Number(input.value) : input.value;
+        if (type === "number") {
+          if (!input.value || !Number.isFinite(Number(input.value))) return;
+          value = clamp(Number(input.value), Number(options.min), Number(options.max));
+        }
+        editSelected(key, value);
+      });
+      return input;
+    };
+    const number = (key, label, min, max, step = 1) => field(label, control(key, "number", {min,max,step}));
+    const color = (key, label) => field(label, control(key, "color"));
+    const check = (key, label) => { const item = field(label, control(key, "checkbox")); item.className = "check-property"; return item; };
+    const dropdown = (key, name, values, numeric = false) => field(name, control(key, "select", {values,numeric}));
+    const grid = (...items) => { const div = document.createElement("div"); div.className = "property-grid"; div.append(...items); return div; };
+    const section = (name, ...items) => { const details = document.createElement("details"); const summary = document.createElement("summary"); summary.textContent = name; details.append(summary, ...items); return details; };
+    const actions = document.createElement("div"); actions.className = "layer-actions";
+    for (const [label, action] of [["Nhân bản", duplicateSelected], ["↑ Lên", () => reorderSelected(1)], ["↓ Xuống", () => reorderSelected(-1)]]) {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.addEventListener("click", action); actions.append(b);
+    }
+    properties.append(heading, text, actions,
+      dropdown("font", "Font chữ", FONT_FAMILIES.map(name => [name, name])),
+      grid(number("size","Cỡ chữ (px)",6,2000), color("color","Màu chữ")),
+      grid(dropdown("weight","Độ đậm",[[400,"Thường"],[500,"Medium"],[600,"Semi-bold"],[700,"Bold"],[900,"Black"]],true),
+        dropdown("align","Căn lề",[["left","Trái"],["center","Giữa"],["right","Phải"]])),
+      grid(check("italic","Nghiêng"),check("underline","Gạch chân")),
+      grid(number("tracking","Giãn ký tự",-30,300,.5),number("leading","Giãn dòng",.7,4,.1)),
+      grid(number("angle","Góc xoay (°)",-180,180),number("opacity","Độ rõ (%)",0,100)),
+      section("Viền chữ",grid(color("stroke","Màu viền"),number("strokeWidth","Độ dày",0,100,.5))),
+      section("Đổ bóng",check("shadow","Bật bóng"),grid(color("shadowColor","Màu bóng"),number("shadowBlur","Độ mờ",0,100)),grid(number("shadowX","Dịch ngang",-200,200),number("shadowY","Dịch dọc",-200,200))),
+      section("Nền chữ",check("background","Bật nền"),grid(color("backgroundColor","Màu nền"),number("padding","Khoảng đệm",0,300))));
+  };
+
+  const copySelected = () => { layerClipboard = clone(selectedText()); };
+  const pasteSelected = () => {
+    if (!layerClipboard.length) return;
+    rememberHistory();
+    const pasted = layerClipboard.map(item => ({ ...clone(item), id: createLayer().id, locked: false,
+      x: clamp((item.x ?? resultCanvas.width / 2) + 12, 0, resultCanvas.width),
+      y: clamp((item.y ?? resultCanvas.height / 2) + 12, 0, resultCanvas.height) }));
+    layers.push(...pasted);
+    selectLayer(pasted.at(-1).id);
+    selectedIds = new Set(pasted.map(item => item.id));
+    rerenderEditor();
+  };
+  const duplicateSelected = () => { copySelected(); pasteSelected(); };
+  const reorderSelected = direction => {
+    if (!selectedText().some(item => !item.locked)) return;
+    rememberHistory();
+    const ids = new Set(selectedText().filter(item => !item.locked).map(item => item.id));
+    for (let i = direction > 0 ? layers.length - 2 : 1; direction > 0 ? i >= 0 : i < layers.length; i -= direction) {
+      const other = i + direction;
+      if (ids.has(layers[i].id) && !ids.has(layers[other].id)) [layers[i],layers[other]] = [layers[other],layers[i]];
+    }
+    rerenderEditor();
+  };
+  const deleteSelected = () => {
+    if (selectedLayerId === "frame") { rememberHistory(); frame.template = "none"; frameTemplate.value = "none"; }
+    else {
+      const ids = new Set(selectedText().filter(item => !item.locked).map(item => item.id));
+      if (!ids.size) return;
+      rememberHistory(); layers = layers.filter(item => !ids.has(item.id));
+    }
+    selectLayer(layers.at(-1)?.id || null); rerenderEditor();
   };
 
   const resetEditor = () => {
     layers = [createLayer()];
-    selectedLayerId = layers[0].id;
+    selectLayer(layers[0].id);
     frame = { template: "none", x: null, y: null, width: null, height: null };
     frameTemplate.value = "none";
     renderLayerControls();
@@ -627,7 +810,7 @@
   };
 
   const setMode = (nextMode) => {
-    if (processing || mode === nextMode) return;
+    if (processing || batchEditing || mode === nextMode) return;
     mode = nextMode;
     updateModeUI();
     resetSelection();
@@ -741,7 +924,7 @@
 
   const showOutput = (index, shouldScroll = true) => {
     const output = outputs[index];
-    if (!output?.url) return;
+    if (!output?.url || batchEditing) return;
     if (activeOutputIndex === index) return;
     saveActiveEditor();
     document.body.classList.add("editor-active");
@@ -756,6 +939,7 @@
     resetEditor();
     if (output.editor) {
       ({layers, frame, selectedLayerId, history, redoHistory, composerZoom} = JSON.parse(JSON.stringify(output.editor)));
+      selectLayer(selectedLayerId);
       frameTemplate.value = frame.template;
       renderLayerControls();
       updateHistoryButtons();
@@ -781,14 +965,35 @@
       const layer = layers[index];
       if (layer.visible === false || !layer.text.trim()) continue;
       const layout = layerLayout(context, layer, resultCanvas.width, resultCanvas.height, index);
-      if (point.x >= layout.left - 14 && point.x <= layout.right + 14 && point.y >= layout.top - 14 && point.y <= layout.bottom + 14) return { kind: "text", layer };
+      const local = localPoint(point, layer);
+      if (local.x >= layout.left - 8 && local.x <= layout.right + 8 && local.y >= layout.top - 8 && local.y <= layout.bottom + 8) return { kind: "text", layer };
     }
     const bounds = frameLayout(resultCanvas.width, resultCanvas.height);
     if (bounds && point.x >= bounds.left && point.x <= bounds.right && point.y >= bounds.top && point.y <= bounds.bottom) return { kind: "frame" };
     return null;
   };
 
+  const startTransform = (event, handle) => {
+    const layer = selectedText()[0];
+    if (batchEditing || !layer || layer.locked || selectedText().length !== 1 || composerTool === "pan") return;
+    event.preventDefault(); event.stopPropagation();
+    rememberHistory();
+    const point = canvasPoint(event);
+    const initial = localPoint(point, layer);
+    drag = { kind: handle === "rotate" ? "rotate" : "resize", layer, start: point, initial, handle,
+      size: layer.size, angle: layer.angle || 0, center: {x:layer.x,y:layer.y},
+      tracking: layer.tracking ?? 0, strokeWidth: layer.strokeWidth ?? 2, padding: layer.padding ?? 8,
+      shadowBlur: layer.shadowBlur ?? 4, shadowX: layer.shadowX ?? 0, shadowY: layer.shadowY ?? 2 };
+    resultCanvas.setPointerCapture(event.pointerId);
+  };
+  const guideX = document.querySelector("#guide-x"), guideY = document.querySelector("#guide-y");
+  const clearGuides = () => { guideX.hidden = guideY.hidden = true; };
+  const snap = (value, targets, tolerance) => {
+    const closest = targets.reduce((best,target) => Math.abs(value-target) < Math.abs(value-best) ? target : best, Infinity);
+    return Math.abs(value-closest) <= tolerance ? closest : value;
+  };
   const finishDrag = (event) => {
+    clearGuides();
     if (panDrag) {
       if (resultCanvas.hasPointerCapture(event.pointerId)) resultCanvas.releasePointerCapture(event.pointerId);
       panDrag = null;
@@ -797,12 +1002,14 @@
     }
     if (!drag) return;
     if (resultCanvas.hasPointerCapture(event.pointerId)) resultCanvas.releasePointerCapture(event.pointerId);
+    const transformed = drag.kind === "resize" || drag.kind === "rotate";
     drag = null;
     resultCanvas.classList.remove("is-dragging");
+    if (transformed) renderLayerControls();
   };
 
   resultCanvas.addEventListener("pointerdown", (event) => {
-    if (!resultCanvas.width) return;
+    if (batchEditing || !resultCanvas.width) return;
     const point = canvasPoint(event);
     if (composerTool === "pan") {
       panDrag = { x: event.clientX, y: event.clientY, left: resultMedia.scrollLeft, top: resultMedia.scrollTop };
@@ -817,7 +1024,7 @@
       layer.x = point.x;
       layer.y = point.y;
       layers.push(layer);
-      selectedLayerId = layer.id;
+      selectLayer(layer.id);
       renderLayerControls();
       properties.querySelector(".layer-input")?.focus();
       event.preventDefault();
@@ -837,14 +1044,19 @@
       renderComposition();
     }
     const target = composerTool === "frame" && frame.template !== "none" ? { kind: "frame" } : findTarget(point);
-    if (!target) { selectedLayerId = null; renderLayerControls(); renderSelection(); return; }
-    selectedLayerId = target.kind === "text" ? target.layer.id : "frame";
+    if (!target) { selectLayer(null); renderLayerControls(); renderSelection(); return; }
+    if (event.shiftKey && target.kind === "text") { selectLayer(target.layer.id, true); rerenderEditor(); return; }
+    if (target.kind !== "text" || !selectedIds.has(target.layer.id)) selectLayer(target.kind === "text" ? target.layer.id : "frame");
+    else selectedLayerId = target.layer.id;
     renderLayerControls();
     renderSelection();
+    if (target.layer?.locked) return;
     rememberHistory();
     drag = {
       kind: target.kind,
       layer: target.layer,
+      start: point,
+      group: selectedText().filter(item => !item.locked).map(item => ({item, x:item.x ?? resultCanvas.width / 2, y:item.y ?? resultCanvas.height / 2})),
       offsetX: target.kind === "text" ? point.x - target.layer.x : point.x - frame.x,
       offsetY: target.kind === "text" ? point.y - target.layer.y : point.y - frame.y,
     };
@@ -863,8 +1075,32 @@
     if (!drag) return;
     const point = canvasPoint(event);
     if (drag.kind === "text") {
-      drag.layer.x = clamp(point.x - drag.offsetX, 0, resultCanvas.width);
-      drag.layer.y = clamp(point.y - drag.offsetY, 0, resultCanvas.height);
+      const w = resultCanvas.width, h = resultCanvas.height;
+      const dx = point.x - drag.start.x, dy = point.y - drag.start.y;
+      const anchor = drag.group.find(item => item.item === drag.layer);
+      const tolerance = w / Math.max(1, resultCanvas.getBoundingClientRect().width) * 7;
+      const others = layers.filter(item => !drag.group.some(member => member.item === item) && item.visible !== false && item.text.trim());
+      const xs = [0,w/2,w,...others.map(item=>item.x).filter(Number.isFinite)];
+      const ys = [0,h/2,h,...others.map(item=>item.y).filter(Number.isFinite)];
+      const sx = event.altKey ? dx : snap(anchor.x + dx,xs,tolerance) - anchor.x;
+      const sy = event.altKey ? dy : snap(anchor.y + dy,ys,tolerance) - anchor.y;
+      guideX.hidden = event.altKey || !xs.some(x=>Math.abs(x-anchor.x-sx)<.001);
+      guideY.hidden = event.altKey || !ys.some(y=>Math.abs(y-anchor.y-sy)<.001);
+      guideX.style.left = (anchor.x+sx)/w*100+"%";
+      guideY.style.top = (anchor.y+sy)/h*100+"%";
+      drag.group.forEach(({item,x,y}) => { item.x = clamp(x+sx,0,w); item.y = clamp(y+sy,0,h); });
+    } else if (drag.kind === "rotate") {
+      const angle = p => Math.atan2(p.y - drag.center.y, p.x - drag.center.x);
+      let degrees = drag.angle + (angle(point)-angle(drag.start))*180/Math.PI;
+      if (event.shiftKey) degrees = Math.round(degrees/15)*15;
+      drag.layer.angle = ((degrees+540)%360)-180;
+    } else if (drag.kind === "resize") {
+      const local = localPoint(point, drag.layer);
+      const horizontal = /e|w/.test(drag.handle), vertical = /n|s/.test(drag.handle);
+      const dist = p => Math.hypot(horizontal?p.x-drag.center.x:0,vertical?p.y-drag.center.y:0);
+      const ratio = clamp(dist(local)/Math.max(1,dist(drag.initial)),6/drag.size,2000/drag.size);
+      drag.layer.size = Math.round(drag.size * ratio);
+      for (const key of ["tracking","strokeWidth","padding","shadowBlur","shadowX","shadowY"]) drag.layer[key] = Math.round(drag[key]*ratio*10)/10;
     } else {
       frame.x = clamp(point.x - drag.offsetX, frame.width / 2, resultCanvas.width - frame.width / 2);
       frame.y = clamp(point.y - drag.offsetY, frame.height / 2, resultCanvas.height - frame.height / 2);
@@ -874,13 +1110,57 @@
   });
   resultCanvas.addEventListener("pointerup", finishDrag);
   resultCanvas.addEventListener("pointercancel", finishDrag);
-  resultCanvas.addEventListener("lostpointercapture", () => { drag = null; resultCanvas.classList.remove("is-dragging"); });
+  resultCanvas.addEventListener("lostpointercapture", () => { drag = null; panDrag = null; clearGuides(); resultCanvas.classList.remove("is-dragging"); });
+  resultCanvas.addEventListener("dblclick", event => {
+    const hit = findTarget(canvasPoint(event));
+    if (hit?.kind !== "text" || hit.layer.locked) return;
+    selectLayer(hit.layer.id);
+    rerenderEditor();
+    const input = properties.querySelector(".layer-input");
+    if (!input) return;
+    const layer = hit.layer;
+    inlineText.value = layer.text;
+    inlineText.hidden = false;
+    inlineText.style.left = clamp(layer.x / resultCanvas.width * 100, 15, 85) + "%";
+    inlineText.style.top = clamp(layer.y / resultCanvas.height * 100, 10, 90) + "%";
+    inlineText.focus(); inlineText.select();
+    let cancelled = false;
+    inlineText.onkeydown = event => {
+      if (event.key === "Escape") { cancelled = true; inlineText.blur(); }
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") inlineText.blur();
+    };
+    inlineText.onblur = () => {
+      inlineText.hidden = true;
+      if (!cancelled && layer.text !== inlineText.value) { rememberHistory(); layer.text = inlineText.value.slice(0,4000); rerenderEditor(); }
+    };
+  });
+  document.addEventListener("keydown", event => {
+    if (activeOutputIndex < 0 || batchEditing || event.target?.closest?.("input,textarea,select,[contenteditable]")) return;
+    const command = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    if (command && key === "z") { event.preventDefault(); event.shiftKey ? redo() : undo(); }
+    else if (command && key === "y") { event.preventDefault(); redo(); }
+    else if (command && key === "c" && selectedText().length) { event.preventDefault(); copySelected(); }
+    else if (command && key === "v" && layerClipboard.length) { event.preventDefault(); pasteSelected(); }
+    else if (command && key === "d") { event.preventDefault(); duplicateSelected(); }
+    else if (command && key === "a") { event.preventDefault(); selectedIds = new Set(layers.map(item => item.id)); selectedLayerId = layers.at(-1)?.id || null; rerenderEditor(); }
+    else if (key === "delete" || key === "backspace") { event.preventDefault(); deleteSelected(); }
+    else if (key === "escape") { selectLayer(null); rerenderEditor(); }
+    else if (["arrowleft","arrowright","arrowup","arrowdown"].includes(key) && selectedText().some(item => !item.locked)) {
+      event.preventDefault(); rememberHistory();
+      const step = event.shiftKey ? 10 : 1;
+      selectedText().filter(item => !item.locked).forEach(item => {
+        item.x = clamp((item.x ?? resultCanvas.width/2) + (key === "arrowleft" ? -step : key === "arrowright" ? step : 0),0,resultCanvas.width);
+        item.y = clamp((item.y ?? resultCanvas.height/2) + (key === "arrowup" ? -step : key === "arrowdown" ? step : 0),0,resultCanvas.height);
+      }); renderComposition();
+    }
+  });
 
   addLineButton.addEventListener("click", () => {
     rememberHistory();
     const layer = createLayer();
     layers.push(layer);
-    selectedLayerId = layer.id;
+    selectLayer(layer.id);
     renderLayerControls();
     renderComposition();
     properties.querySelector(".layer-input")?.focus();
@@ -893,7 +1173,7 @@
     frame.y = null;
     frame.width = null;
     frame.height = null;
-    selectedLayerId = frame.template === "none" ? layers[0]?.id || null : "frame";
+    selectLayer(frame.template === "none" ? layers[0]?.id || null : "frame");
     renderLayerControls();
     renderComposition();
   });
@@ -905,8 +1185,207 @@
   fitButton.addEventListener("click", () => setComposerZoom(1));
   composerTools.forEach((button) => button.addEventListener("click", () => setComposerTool(button.dataset.composerTool)));
 
+  const finite = (value, fallback, min, max) => typeof value === "number" && Number.isFinite(value) ? clamp(value,min,max) : fallback;
+  const hexColor = (value, fallback) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+  const cleanLayer = value => {
+    if (!value || typeof value !== "object" || typeof value.text !== "string") throw new Error("Lớp chữ không hợp lệ");
+    const layer = { ...createLayer(), text: value.text.slice(0,4000) };
+    for (const [key,min,max] of [["size",6,2000],["x",-1e7,1e7],["y",-1e7,1e7],["tracking",-600,1e4],["leading",.7,4],["angle",-180,180],["opacity",0,100],["strokeWidth",0,1e4],["shadowBlur",0,1e4],["shadowX",-1e4,1e4],["shadowY",-1e4,1e4],["padding",0,1e4]]) {
+      layer[key] = finite(value[key],layer[key],min,max);
+    }
+    for (const key of ["color","stroke","shadowColor","backgroundColor"]) layer[key] = hexColor(value[key],layer[key]);
+    for (const key of ["visible","locked","italic","underline","shadow","background"]) if (typeof value[key] === "boolean") layer[key] = value[key];
+    if (FONT_FAMILIES.includes(value.font)) layer.font = value.font;
+    if ([400,500,600,700,900].includes(value.weight)) layer.weight = value.weight;
+    if (["left","center","right"].includes(value.align)) layer.align = value.align;
+    return layer;
+  };
+  const cleanFrame = value => {
+    const fallback = {template:"none",x:null,y:null,width:null,height:null};
+    if (!value || !["none","light-card","dark-card","banner","outline","accent"].includes(value.template)) return fallback;
+    return {template:value.template,x:finite(value.x,null,-1e7,1e7), y:finite(value.y,null,-1e7,1e7),
+      width:finite(value.width,null,1,1e7),height:finite(value.height,null,1,1e7)};
+  };
+  const validateTemplate = value => {
+    if (value?.version !== 1 || !Array.isArray(value.layers) || value.layers.length > 500 ||
+      !Number.isFinite(value.width) || !Number.isFinite(value.height) || value.width < 1 || value.height < 1 ||
+      value.width > 100000 || value.height > 100000) throw new Error("Bố cục không hợp lệ");
+    return {version:1,width:value.width,height:value.height,layers:value.layers.map(cleanLayer),frame:cleanFrame(value.frame)};
+  };
+  const currentTemplate = () => {
+    if (!result.complete || !result.naturalWidth || activeOutputIndex < 0) throw new Error("Chờ ảnh tải xong");
+    renderComposition();
+    return validateTemplate({version:1,width:result.naturalWidth,height:result.naturalHeight,layers,frame});
+  };
+  const scaleTemplate = (template, width, height) => {
+    const t = validateTemplate(template);
+    const sx = width / t.width, sy = height / t.height, scale = Math.min(sx,sy);
+    t.layers.forEach(layer => {
+      if (layer.x != null) layer.x *= sx;
+      if (layer.y != null) layer.y *= sy;
+      layer.size = clamp(layer.size * scale,6,2000);
+      for (const key of ["tracking","strokeWidth","shadowBlur","shadowX","shadowY","padding"]) layer[key] *= scale;
+    });
+    if (t.frame.x != null) t.frame.x *= sx;
+    if (t.frame.y != null) t.frame.y *= sy;
+    if (t.frame.width != null) t.frame.width *= sx;
+    if (t.frame.height != null) t.frame.height *= sy;
+    return { layers:t.layers,frame:t.frame,selectedLayerId:t.layers[0]?.id || null,history:[],redoHistory:[],composerZoom:1 };
+  };
+  const readTemplates = () => {
+    try {
+      const items = JSON.parse(localStorage.getItem(TEMPLATE_KEY) || "[]");
+      return Array.isArray(items) ? items.filter(item => typeof item?.name === "string" && item.template).slice(0,50) : [];
+    } catch { return []; }
+  };
+  const refreshTemplates = (selected = "") => {
+    templateList.replaceChildren();
+    const empty = document.createElement("option"); empty.value = ""; empty.textContent = "Chọn bố cục đã lưu"; templateList.append(empty);
+    readTemplates().forEach(item => {
+      const option = document.createElement("option"); option.value = item.name; option.textContent = item.name; templateList.append(option);
+    });
+    templateList.value = selected;
+    syncWorkspace();
+  };
+  const storeTemplates = items => localStorage.setItem(TEMPLATE_KEY, JSON.stringify(items.slice(0,50)));
+  const saveTemplate = () => {
+    const name = templateName.value.trim().slice(0,80);
+    if (!name) { setStatus("Nhập tên bố cục",true); templateName.focus(); return; }
+    try {
+      const template = currentTemplate(), items = readTemplates();
+      const index = items.findIndex(item => item.name === name);
+      if (index >= 0) items[index] = {name,template};
+      else { if (items.length >= 50) throw new Error("Đã có 50 bố cục"); items.push({name,template}); }
+      storeTemplates(items); refreshTemplates(name); setStatus("Đã lưu bố cục " + name);
+    } catch(error) { setStatus(error.message,true); }
+  };
+  const installEditor = editor => {
+    layers = editor.layers; frame = editor.frame; selectLayer(editor.selectedLayerId);
+    frameTemplate.value = frame.template; rerenderEditor(); updateHistoryButtons();
+  };
+  const loadTemplate = () => {
+    try {
+      const item = readTemplates().find(item => item.name === templateList.value);
+      if (!item) return;
+      const editor = scaleTemplate(item.template,result.naturalWidth,result.naturalHeight);
+      rememberHistory(); installEditor(editor); saveActiveEditor(); setStatus("Đã áp dụng bố cục " + item.name);
+    } catch(error) { setStatus(error.message,true); }
+  };
+  const imageDimensions = async output => {
+    if (output.width && output.height) return {width:output.width,height:output.height};
+    const image = new Image(); image.src = output.url; await image.decode();
+    output.width = image.naturalWidth; output.height = image.naturalHeight;
+    return {width:output.width,height:output.height};
+  };
+  const applyAll = async () => {
+    if (batchEditing || processing || readyOutputs().length < 2) return;
+    if (!window.confirm("Áp dụng bố cục ảnh hiện tại cho tất cả ảnh đã xử lý? Bố cục cũ của từng ảnh có thể hoàn tác.")) return;
+    batchEditing = true; syncWorkspace();
+    try {
+      const template = currentTemplate(); saveActiveEditor();
+      const staged = [];
+      for (const output of readyOutputs()) {
+        if (output === outputs[activeOutputIndex]) continue;
+        const {width,height} = await imageDimensions(output);
+        const editor = scaleTemplate(template,width,height);
+        const previous = output.editor || {layers:[],frame:{template:"none",x:null,y:null,width:null,height:null}};
+        editor.history = [...(previous.history || []),JSON.stringify({layers:previous.layers,frame:previous.frame})].slice(-100);
+        staged.push({output,editor});
+      }
+      staged.forEach(({output,editor}) => { output.editor = editor; });
+      setStatus(`Đã sao chép bố cục sang ${staged.length} ảnh`);
+    } catch(error) { setStatus(error.message,true); }
+    finally { batchEditing = false; syncWorkspace(); }
+  };
+  const replaceBatch = () => {
+    const from = replaceFrom.value, to = replaceTo.value;
+    if (!from) { setStatus("Nhập chữ cần tìm",true); return; }
+    if (!window.confirm("Thay nội dung trên tất cả lớp chữ không bị khóa?")) return;
+    saveActiveEditor();
+    let count = 0;
+    for (const output of readyOutputs()) {
+      const editor = output.editor;
+      if (!editor) continue;
+      const matches = editor.layers.filter(layer => !layer.locked && layer.text.includes(from));
+      if (!matches.length) continue;
+      editor.history = [...(editor.history || []),JSON.stringify({layers:editor.layers,frame:editor.frame})].slice(-100);
+      editor.redoHistory = [];
+      matches.forEach(layer => { layer.text = layer.text.split(from).join(to).slice(0,4000); count++; });
+    }
+    const active = outputs[activeOutputIndex]?.editor;
+    if (active) { history = active.history; redoHistory = active.redoHistory; installEditor(active); }
+    setStatus(`Đã thay nội dung ${count} lớp chữ`);
+  };
+  const saveProject = () => {
+    if (processing || batchEditing) return;
+    try {
+      saveActiveEditor();
+      const project = {version:1,kind:"kokow-image-studio",mode,active:readyOutputs().indexOf(outputs[activeOutputIndex]),images:readyOutputs().map(output => ({
+        name:output.file.name,url:output.url,editor:output.editor ? {layers:output.editor.layers,frame:output.editor.frame} : null
+      }))};
+      // Only image data and non-destructive layer state are stored, not history or filesystem paths.
+      const total = project.images.reduce((sum,image)=>sum+image.url.length,0);
+      if (total > MAX_PROJECT_BYTES - 1024*1024) throw new Error("Dự án quá lớn (giới hạn 128 MB)");
+      const blob = new Blob([JSON.stringify(project)],{type:"application/json"});
+      if (blob.size > MAX_PROJECT_BYTES) throw new Error("Dự án quá lớn (giới hạn 128 MB)");
+      const url = URL.createObjectURL(blob), link = document.createElement("a");
+      link.href=url; link.download="kokow-project.json"; document.body.append(link); link.click(); link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setStatus("Đã lưu dự án");
+    } catch(error) { setStatus(error.message,true); }
+  };
+  const openProject = async file => {
+    if (processing || batchEditing || !file) return;
+    batchEditing = true; syncWorkspace();
+    try {
+      if (file.size > MAX_PROJECT_BYTES) throw new Error("Dự án quá lớn (giới hạn 128 MB)");
+      const project = JSON.parse(await file.text());
+      if (project?.version !== 1 || project.kind !== "kokow-image-studio" || !Array.isArray(project.images) ||
+          !project.images.length || project.images.length > MAX_FILES) throw new Error("Không đúng định dạng dự án KokoW");
+      const staged = [];
+      for (const item of project.images) {
+        if (typeof item?.name !== "string" || typeof item.url !== "string" ||
+            !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(item.url)) throw new Error("Ảnh dự án không hợp lệ");
+        const output = {file:{name:item.name.slice(0,240),size:0},url:item.url,status:"done",error:null};
+        // Decode before replacing the current project.
+        await imageDimensions(output);
+        if (item.editor) {
+          if (!Array.isArray(item.editor.layers) || item.editor.layers.length > 500) throw new Error("Lớp dự án không hợp lệ");
+          const ls = item.editor.layers.map(cleanLayer);
+          output.editor = {layers:ls,frame:cleanFrame(item.editor.frame),selectedLayerId:ls[0]?.id||null,history:[],redoHistory:[],composerZoom:1};
+        }
+        staged.push(output);
+      }
+      if ((outputs.length || selectedFiles.length) && !window.confirm("Mở dự án sẽ thay danh sách và bố cục hiện tại. Tiếp tục?")) return;
+      batchEditing = false;
+      resetSelection();
+      mode = project.mode === "clean" ? "clean" : "text";
+      updateModeUI();
+      outputs = staged; selectedFiles = []; activeOutputIndex = -1;
+      document.body.classList.add("has-images","editor-active");
+      fileMeta.hidden = false; fileName.textContent = `${outputs.length} ảnh trong dự án`; fileSize.textContent = file.name;
+      resultCount.textContent = `${outputs.length}/${outputs.length} ảnh sẵn sàng`; setProgress(outputs.length,outputs.length);
+      renderQueue(); renderBatchResults(); updateDownloadAll();
+      showOutput(clamp(Number.isInteger(project.active)?project.active:0,0,outputs.length-1),false);
+      setStatus("Đã mở dự án");
+    } catch(error) { setStatus(error.message,true); }
+    finally { batchEditing = false; projectInput.value = ""; syncWorkspace(); }
+  };
+  templateSave.addEventListener("click", saveTemplate);
+  templateLoad.addEventListener("click", loadTemplate);
+  templateAll.addEventListener("click", applyAll);
+  templateList.addEventListener("change", syncWorkspace);
+  templateDelete.addEventListener("click", () => {
+    try { storeTemplates(readTemplates().filter(item=>item.name!==templateList.value)); refreshTemplates(); setStatus("Đã xóa bố cục"); }
+    catch(error){setStatus(error.message,true);}
+  });
+  replaceAll.addEventListener("click",replaceBatch);
+  projectSave.addEventListener("click",saveProject);
+  projectOpen.addEventListener("click",()=>projectInput.click());
+  projectInput.addEventListener("change",()=>openProject(projectInput.files[0]));
+
   const pickFiles = (fileList) => {
-    if (processing) return;
+    if (processing || batchEditing) return;
     const incoming = Array.from(fileList || []);
     const valid = incoming.filter((file) => ACCEPTED_TYPES.has(file.type) && file.size <= MAX_FILE_SIZE);
     if (!valid.length) {
@@ -955,7 +1434,7 @@
   };
 
   const resetSelection = () => {
-    if (processing) return;
+    if (processing || batchEditing) return;
     document.body.classList.remove("has-images");
     releasePreviewUrl();
     releaseQueuePreviewUrls();
@@ -1102,7 +1581,7 @@
   });
 
   button.addEventListener("click", async () => {
-    if (!selectedFiles.length || processing) return;
+    if (!selectedFiles.length || processing || batchEditing) return;
     processing = true;
     button.disabled = true;
     processLabel.textContent = mode === "clean" ? "Đang làm sạch…" : "Đang mở ảnh…";
@@ -1188,6 +1667,7 @@
   setComposerTool("select");
   updateHistoryButtons();
   resetEditor();
+  refreshTemplates();
   syncWorkspace();
 })();
 
