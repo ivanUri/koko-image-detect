@@ -143,14 +143,21 @@
   let selectedIds = new Set();
   let layerClipboard = [];
   let batchEditing = false;
-  const FONT_FAMILIES = ["Arial", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Times New Roman", "Courier New", "sans-serif", "serif"];
+  const FONT_LIGHT = "Calibri Light";
+  const FONT_REGULAR = "Calibri Regular";
+  const FONT_FAMILIES = [FONT_LIGHT, FONT_REGULAR];
+  const normalizeFont = value => value === FONT_REGULAR ? FONT_REGULAR : FONT_LIGHT;
+  const normalizeLayerFonts = items => (Array.isArray(items) ? items : []).map(layer => {
+    layer.font = normalizeFont(layer.font);
+    for (const key of ["stroke", "strokeWidth", "shadow", "shadowColor", "shadowBlur", "shadowX", "shadowY"]) delete layer[key];
+    return layer;
+  });
   const textDefaults = {
-    font: "Arial", weight: 600, italic: false, underline: false, align: "center",
-    tracking: 0, leading: 1.2, angle: 0, opacity: 100, stroke: "#000000", strokeWidth: 2,
-    shadow: true, shadowColor: "#000000", shadowBlur: 4, shadowX: 0, shadowY: 2,
+    font: FONT_LIGHT, weight: 400, italic: false, underline: false, align: "center",
+    tracking: 0, leading: 1.2, angle: 0, opacity: 100,
     background: false, backgroundColor: "#000000", padding: 8, locked: false
   };
-  const styleOf = layer => ({ ...textDefaults, ...layer });
+  const styleOf = layer => ({ ...textDefaults, ...layer, font: normalizeFont(layer.font) });
   const clone = value => JSON.parse(JSON.stringify(value));
   const selectedText = () => layers.filter(layer => selectedIds.has(layer.id) || layer.id === selectedLayerId);
   const selectLayer = (id, additive = false) => {
@@ -422,7 +429,7 @@
     const parsed = JSON.parse(snapshot);
     clearEraserMask();
     restoreRaster(outputs[activeOutputIndex], parsed.raster ?? 0);
-    layers = parsed.layers || [];
+    layers = normalizeLayerFonts(parsed.layers || []);
     frame = parsed.frame || { template: "none", x: null, y: null, width: null, height: null };
     selectLayer(selectedLayerId === "frame" && frame.template !== "none" ? "frame" : layers.find(layer => layer.id === selectedLayerId)?.id || layers[0]?.id || null);
     frameTemplate.value = frame.template;
@@ -508,7 +515,7 @@
     else context.rect(x, y, width, height);
   };
 
-  const fontFor = (style, size) => `${style.italic ? "italic " : ""}${style.weight} ${size}px "${FONT_FAMILIES.includes(style.font) ? style.font : "Arial"}", sans-serif`;
+  const fontFor = (style, size) => `${style.italic ? "italic " : ""}${style.weight} ${size}px "${normalizeFont(style.font)}"`;
   const graphemes = value => typeof Intl.Segmenter === "function"
     ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value), item => item.segment)
     : Array.from(value);
@@ -646,15 +653,7 @@
     context.textAlign = "left";
     context.textBaseline = "middle";
     context.lineJoin = "round";
-    context.lineWidth = Math.max(.01, Number(style.strokeWidth) || 0);
-    context.strokeStyle = style.stroke;
     context.fillStyle = layer.color;
-    if (style.shadow) {
-      context.shadowColor = style.shadowColor;
-      context.shadowBlur = style.shadowBlur;
-      context.shadowOffsetX = style.shadowX;
-      context.shadowOffsetY = style.shadowY;
-    }
     lines.forEach((line, index) => {
       const lineWidth = lineWidths[index];
       const contentHeight=lines.length*lineHeight;
@@ -664,7 +663,6 @@
       let x = style.align === "left" ? -blockWidth / 2 + padding : style.align === "right" ? blockWidth / 2 - padding - lineWidth : -lineWidth / 2;
       const start = x;
       const draw = value => {
-        if (style.strokeWidth > 0) context.strokeText(value, x, y);
         context.fillText(value, x, y);
       };
       if (tracking) {
@@ -736,6 +734,7 @@
   const saveActiveEditor = () => {
     const output = outputs[activeOutputIndex];
     if (!output?.url) return;
+    normalizeLayerFonts(layers);
     output.editor = clone({ layers, frame, selectedLayerId, history, redoHistory, composerZoom });
     if (result.complete && result.naturalWidth) {
       output.width = result.naturalWidth; output.height = result.naturalHeight;
@@ -928,8 +927,6 @@
       grid(check("italic","Nghiêng"),check("underline","Gạch chân")),
       grid(number("tracking","Giãn ký tự",-30,300,.5),number("leading","Giãn dòng",.7,4,.1)),
       grid(number("angle","Góc xoay (°)",-180,180),number("opacity","Độ rõ (%)",0,100)),
-      section("Viền chữ",grid(color("stroke","Màu viền"),number("strokeWidth","Độ dày",0,100,.5))),
-      section("Đổ bóng",check("shadow","Bật bóng"),grid(color("shadowColor","Màu bóng"),number("shadowBlur","Độ mờ",0,100)),grid(number("shadowX","Dịch ngang",-200,200),number("shadowY","Dịch dọc",-200,200))),
       section("Nền chữ",check("background","Bật nền"),grid(color("backgroundColor","Màu nền"),number("padding","Khoảng đệm",0,300))));
   };
 
@@ -1123,6 +1120,7 @@
     resetEditor();
     if (output.editor) {
       ({layers, frame, selectedLayerId, history, redoHistory, composerZoom} = JSON.parse(JSON.stringify(output.editor)));
+      layers = normalizeLayerFonts(layers);
       selectLayer(selectedLayerId);
       frameTemplate.value = frame.template;
       renderLayerControls();
@@ -1166,8 +1164,7 @@
     const initial = localPoint(point, layer);
     drag = { kind: handle === "rotate" ? "rotate" : "resize", layer, start: point, initial, handle,
       boxWidth:layer.boxWidth,boxHeight:layer.boxHeight,size: layer.size, angle: layer.angle || 0, center: {x:layer.x,y:layer.y},
-      tracking: layer.tracking ?? 0, strokeWidth: layer.strokeWidth ?? 2, padding: layer.padding ?? 8,
-      shadowBlur: layer.shadowBlur ?? 4, shadowX: layer.shadowX ?? 0, shadowY: layer.shadowY ?? 2 };
+      tracking: layer.tracking ?? 0, padding: layer.padding ?? 8 };
     resultCanvas.setPointerCapture(event.pointerId);
   };
   const guideX = document.querySelector("#guide-x"), guideY = document.querySelector("#guide-y");
@@ -1188,7 +1185,8 @@
   const createPlacedLayer = (tool,start,end) => {
     const dx=end.x-start.x,dy=end.y-start.y,w=Math.abs(dx),h=Math.abs(dy);
     const center={x:(start.x+end.x)/2,y:(start.y+end.y)/2};
-    const layer={...createLayer(),kind:tool,...center,size:Math.max(6,Math.round(Math.min(resultCanvas.width,resultCanvas.height)*.045)),color:"#111111",weight:400,shadow:false,strokeWidth:0};
+    const layer={...createLayer(),kind:tool,...center,size:Math.max(6,Math.round(Math.min(resultCanvas.width,resultCanvas.height)*.045)),color:"#111111",weight:400,
+      font:tool === "dimension" || tool === "table" ? FONT_REGULAR : FONT_LIGHT};
     if(tool==="dimension"){
       if(Math.hypot(dx,dy)<5)return null;
       let angle=Math.atan2(dy,dx)*180/Math.PI;
@@ -1535,7 +1533,7 @@
       const dist = p => Math.hypot(horizontal?p.x-drag.center.x:0,vertical?p.y-drag.center.y:0);
       const ratio = clamp(dist(local)/Math.max(1,dist(drag.initial)),6/drag.size,2000/drag.size);
       drag.layer.size = Math.round(drag.size * ratio);
-      for (const key of ["tracking","strokeWidth","padding","shadowBlur","shadowX","shadowY"]) drag.layer[key] = Math.round(drag[key]*ratio*10)/10;
+      for (const key of ["tracking","padding"]) drag.layer[key] = Math.round(drag[key]*ratio*10)/10;
     } else {
       frame.x = clamp(point.x - drag.offsetX, frame.width / 2, resultCanvas.width - frame.width / 2);
       frame.y = clamp(point.y - drag.offsetY, frame.height / 2, resultCanvas.height - frame.height / 2);
@@ -1635,12 +1633,12 @@
   const cleanLayer = value => {
     if (!value || typeof value !== "object" || typeof value.text !== "string") throw new Error("Lớp chữ không hợp lệ");
     const layer = { ...createLayer(), text: value.text.slice(0,4000) };
-    for (const [key,min,max] of [["size",6,2000],["x",-1e7,1e7],["y",-1e7,1e7],["tracking",-600,1e4],["leading",.7,4],["angle",-180,180],["opacity",0,100],["strokeWidth",0,1e4],["shadowBlur",0,1e4],["shadowX",-1e4,1e4],["shadowY",-1e4,1e4],["padding",0,1e4]]) {
+    for (const [key,min,max] of [["size",6,2000],["x",-1e7,1e7],["y",-1e7,1e7],["tracking",-600,1e4],["leading",.7,4],["angle",-180,180],["opacity",0,100],["padding",0,1e4]]) {
       layer[key] = finite(value[key],layer[key],min,max);
     }
-    for (const key of ["color","stroke","shadowColor","backgroundColor"]) layer[key] = hexColor(value[key],layer[key]);
-    for (const key of ["visible","locked","italic","underline","shadow","background"]) if (typeof value[key] === "boolean") layer[key] = value[key];
-    if (FONT_FAMILIES.includes(value.font)) layer.font = value.font;
+    for (const key of ["color","backgroundColor"]) layer[key] = hexColor(value[key],layer[key]);
+    for (const key of ["visible","locked","italic","underline","background"]) if (typeof value[key] === "boolean") layer[key] = value[key];
+    layer.font = normalizeFont(value.font);
     if ([400,500,600,700,900].includes(value.weight)) layer.weight = value.weight;
     if (["left","center","right"].includes(value.align)) layer.align = value.align;
     if(["box","table","dimension"].includes(value.kind)){
@@ -1695,7 +1693,7 @@
         layer.dimAngle=newAngle;layer.x=cx+newNormal.x*layer.dimOffset;layer.y=cy+newNormal.y*layer.dimOffset;
         if(layer.dimFollow)layer.angle=newAngle;
       }
-      for (const key of ["tracking","strokeWidth","shadowBlur","shadowX","shadowY","padding"]) layer[key] *= scale;
+      for (const key of ["tracking","padding"]) layer[key] *= scale;
     });
     if (t.frame.x != null) t.frame.x *= sx;
     if (t.frame.y != null) t.frame.y *= sy;
@@ -1731,7 +1729,7 @@
     } catch(error) { setStatus(error.message,true); }
   };
   const installEditor = editor => {
-    layers = editor.layers; frame = editor.frame; selectLayer(editor.selectedLayerId);
+    layers = normalizeLayerFonts(editor.layers); frame = editor.frame; selectLayer(editor.selectedLayerId);
     frameTemplate.value = frame.template; rerenderEditor(); updateHistoryButtons();
   };
   const loadTemplate = () => {

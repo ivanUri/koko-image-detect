@@ -10,7 +10,7 @@
   --accent: #76efad;
   --accent-dim: #203a30;
   --danger: #ff9c9c;
-  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-family: "Calibri Regular", "Calibri Light";
   font-size: 14px;
 }
 * { box-sizing: border-box; }

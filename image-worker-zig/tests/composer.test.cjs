@@ -3,7 +3,7 @@ const path = require('node:path');
 // No browser or npm dependency is needed for the model/DOM wiring tests.
 function createCanvas(width,height) {
   const context={font:"",measureText(value){return {width:Array.from(value).length*(Number(this.font.match(/([\d.]+)px/)?.[1])||16)*.5}}};
-  for(const name of ["save","restore","translate","rotate","clearRect","drawImage","fillRect","strokeText","fillText","beginPath","roundRect","rect","setLineDash","fill","stroke","clip","moveTo","lineTo"])context[name]=()=>{};
+  for(const name of ["save","restore","translate","rotate","clearRect","drawImage","fillRect","fillText","beginPath","roundRect","rect","setLineDash","fill","stroke","clip","moveTo","lineTo"])context[name]=()=>{};
   return {width,height,getContext:()=>context,toDataURL:()=>"data:image/png;base64,AA=="};
 }
 class Node {
@@ -55,8 +55,10 @@ const t=context.test;
  assert.equal(t.getOutputs()[0].url,erasedUrl);
 
  t.rememberHistory();t.getLayers()[0].text='changed';t.undo();assert.equal(t.getLayers()[0].text,'first');t.redo();assert.equal(t.getLayers()[0].text,'changed');
- t.editSelected('font','Georgia');t.editSelected('angle',45);t.editSelected('tracking',2);t.editSelected('background',true);t.editSelected('underline',true);
- const originalLayer=t.getLayers()[0];t.duplicateSelected();assert.equal(t.getLayers().length,2);assert.equal(t.getLayers()[1].font,'Georgia');assert.notEqual(t.getLayers()[1].id,originalLayer.id);t.deleteSelected();assert.equal(t.getLayers().length,1);
+ assert.equal(t.createLayer().font,'Calibri Light');
+ assert.equal(Object.hasOwn(t.createLayer(),'strokeWidth'),false);assert.equal(Object.hasOwn(t.createLayer(),'shadow'),false);
+ t.editSelected('font','Calibri Regular');t.editSelected('angle',45);t.editSelected('tracking',2);t.editSelected('background',true);t.editSelected('underline',true);
+ const originalLayer=t.getLayers()[0];t.duplicateSelected();assert.equal(t.getLayers().length,2);assert.equal(t.getLayers()[1].font,'Calibri Regular');assert.notEqual(t.getLayers()[1].id,originalLayer.id);t.deleteSelected();assert.equal(t.getLayers().length,1);
  const template=t.currentTemplate(), scaled=t.scaleTemplate(template,240,360);assert.equal(scaled.layers[0].size,originalLayer.size*2);assert.equal(scaled.layers[0].angle,45);assert.equal(scaled.layers[0].tracking,4);
  assert.throws(()=>t.validateTemplate({version:1,width:0,height:1,layers:[]}));
  t.setFrame({template:'outline' ,x:null,y:null,width:null,height:null});
@@ -69,12 +71,12 @@ const t=context.test;
  t.setProgress(1,2);assert.equal(nodes.get('#progress-percent').textContent,'50%');
  nodes.get('#replace-from').value='changed'; nodes.get('#replace-to').value='localized'; t.replaceBatch();
  assert.equal(t.getOutputs()[0].editor.layers[0].text,'localized');assert.equal(t.getOutputs()[1].editor.layers[0].text,'localized');
- const project={version:1,kind:'kokow-image-studio',mode:'text',images:[{name:'import.png',url,editor:{layers:[{text:'imported',font:'Georgia',angle:30}],frame:{template:'none'}}}]};
+ const project={version:1,kind:'kokow-image-studio',mode:'text',images:[{name:'import.png',url,editor:{layers:[{text:'imported',font:'Old Unsupported Font',angle:30}],frame:{template:'none'}}}]};
  await t.openProject({name:'project.json',size:100,text:async()=>JSON.stringify(project)});
- assert.equal(t.getOutputs().length,1);assert.equal(t.getLayers()[0].text,'imported');assert.equal(t.getLayers()[0].angle,30);
+ assert.equal(t.getOutputs().length,1);assert.equal(t.getLayers()[0].text,'imported');assert.equal(t.getLayers()[0].angle,30);assert.equal(t.getLayers()[0].font,'Calibri Light');
  // P0: geometry, fitting and rendering use original image coordinates.
  const ctx=createCanvas(800,800).getContext('2d');
- const box=t.createPlacedLayer('box',{x:10,y:20},{x:110,y:55});
+ const box=t.createPlacedLayer('box',{x:10,y:20},{x:110,y:55});assert.equal(box.font,'Calibri Light');
  box.text='Thông số sản phẩm dài nhiều dòng';box.size=40;
  const fit=t.layerLayout(ctx,box,800,800,0);
  assert.equal(fit.blockWidth,100);assert.equal(fit.blockHeight,35);
@@ -82,7 +84,7 @@ const t=context.test;
  assert.ok(Math.max(...fit.lineWidths)<=100-fit.padding*2);
  assert.equal(t.createPlacedLayer('box',{x:0,y:0},{x:2,y:20}),null);
  t.drawLayer(ctx,box,fit);
- const dim=t.createPlacedLayer('dimension',{x:30,y:20},{x:30,y:100});
+ const dim=t.createPlacedLayer('dimension',{x:30,y:20},{x:30,y:100});assert.equal(dim.font,'Calibri Regular');
  assert.equal(dim.dimAngle,90);assert.equal(dim.dimLength,80);assert.equal(dim.dimLine,false);
  assert.ok(dim.x>30);assert.equal(dim.y,60);
  const diagonal=t.createPlacedLayer('dimension',{x:10,y:10},{x:40,y:50});
