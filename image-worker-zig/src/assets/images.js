@@ -61,6 +61,13 @@
   const addLineButton = document.querySelector("#add-line-button");
   const frameTemplate = document.querySelector("#frame-template");
 
+  const canvasSheet = document.querySelector("#canvas-sheet");
+  const selectionOutline = document.querySelector("#selection-outline");
+  const properties = document.querySelector("#layer-properties");
+  const inspectorEmpty = document.querySelector("#inspector-empty");
+  const progress = document.querySelector("#batch-progress");
+  const progressPercent = document.querySelector("#progress-percent");
+  let previewIndex = 0;
   let mode = "clean";
   let selectedFiles = [];
   let outputs = [];
@@ -178,28 +185,50 @@
 
   const readyOutputs = () => outputs.filter((output) => output.url);
 
+  const setProgress = (finished, total) => {
+    const percent = total ? Math.round(finished * 100 / total) : 0;
+    progress.value = percent;
+    progressPercent.textContent = percent + "%";
+  };
+
+  const syncWorkspace = () => {
+    const ready = activeOutputIndex >= 0 && Boolean(outputs[activeOutputIndex]?.url);
+    inspectorEmpty.hidden = ready;
+    canvasSheet.hidden = !ready;
+    for (const control of [...composerTools, zoomOutButton, zoomInButton, fitButton, editorRunButton]) control.disabled = !ready;
+    for (const control of [cleanModeButton, textModeButton, browseFilesButton, browseFolderButton, clearButton]) control.disabled = processing;
+    if (!ready) selectionOutline.hidden = true;
+  };
+
   const updateDownloadAll = () => {
     const count = readyOutputs().length;
     downloadAll.disabled = count === 0;
-    downloadAll.textContent = count ? `Tải toàn bộ (${count})` : "Tải toàn bộ (.zip)";
+    downloadAll.textContent = count ? `↓ Tải ZIP (${count})` : "↓ Tải ZIP";
   };
 
   const downloadAllOutputs = async () => {
     const ready = readyOutputs();
     if (!ready.length) return;
-    const previousLabel = downloadAll.textContent;
+    
     downloadAll.disabled = true;
     downloadAll.textContent = "Đang tạo ZIP…";
     try {
       const usedNames = new Set();
-      const entries = ready.map((output) => ({
-        name: outputFileName(output, usedNames),
-        data: dataUrlBytes(output.url),
+      saveActiveEditor();
+      const archiveMode = mode;
+      const snapshots = ready.map(output => ({
+        output: { url: output.url, editor: output.editor ? JSON.parse(JSON.stringify(output.editor)) : null },
+        name: outputFileName(output, usedNames)
       }));
+      const entries = [];
+      for (const snapshot of snapshots) {
+        const data = await exportOutput(snapshot.output);
+        entries.push({ name: snapshot.name, data: dataUrlBytes(data) });
+      }
       const zipUrl = URL.createObjectURL(writeZip(entries));
       const link = document.createElement("a");
       link.href = zipUrl;
-      link.download = `kokow-${mode === "clean" ? "localized" : "text"}-images.zip`;
+      link.download = `kokow-${archiveMode === "clean" ? "localized" : "text"}-images.zip`;
       document.body.append(link);
       link.click();
       link.remove();
@@ -208,7 +237,7 @@
       setStatus(error instanceof Error ? error.message : "Không thể tạo file ZIP", true);
     } finally {
       downloadAll.disabled = false;
-      downloadAll.textContent = previousLabel;
+      updateDownloadAll();
     }
   };
 
@@ -253,7 +282,7 @@
     const parsed = JSON.parse(snapshot);
     layers = parsed.layers || [];
     frame = parsed.frame || { template: "none", x: null, y: null, width: null, height: null };
-    selectedLayerId = layers[0]?.id || null;
+    selectedLayerId = selectedLayerId === "frame" && frame.template !== "none" ? "frame" : layers.find(layer => layer.id === selectedLayerId)?.id || layers[0]?.id || null;
     frameTemplate.value = frame.template;
     renderLayerControls();
     renderComposition();
@@ -287,15 +316,24 @@
     composerToolLabel.textContent = labels[tool] || labels.select;
     composerCanvasHint.textContent = labels[tool] || labels.select;
     editorStatusLabel.textContent = labels[tool] || labels.select;
-    resultCanvas.style.cursor = tool === "pan" ? "grab" : "crosshair";
+    resultCanvas.style.cursor = tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair";
   };
 
-  const setComposerZoom = (value) => {
-    composerZoom = clamp(value, .5, 2.5);
-    zoomValue.textContent = `${Math.round(composerZoom * 100)}%`;
-    editorStatusZoom.textContent = `${Math.round(composerZoom * 100)}%`;
-    resultCanvas.style.transform = `scale(${composerZoom})`;
+  const layoutCanvas = () => {
+    if (!resultCanvas.width || !resultCanvas.height) return;
+    const fit = Math.min((resultMedia.clientWidth - 36) / resultCanvas.width,
+      (resultMedia.clientHeight - 36) / resultCanvas.height, 1);
+    if (fit <= 0) return;
+    const scale = fit * composerZoom;
+    canvasSheet.style.width = Math.max(1, Math.round(resultCanvas.width * scale)) + "px";
+    canvasSheet.style.height = Math.max(1, Math.round(resultCanvas.height * scale)) + "px";
+    zoomValue.textContent = editorStatusZoom.textContent = Math.round(scale * 100) + "%";
   };
+  const setComposerZoom = (value) => {
+    composerZoom = clamp(value, .25, 5);
+    layoutCanvas();
+  };
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(layoutCanvas).observe(resultMedia);
 
   const releasePreviewUrl = () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -416,13 +454,25 @@
     context.restore();
   };
 
+  const renderSelection = () => {
+    const layer = layers.find(item => item.id === selectedLayerId && item.visible !== false && item.text.trim());
+    if (!resultCanvas.width || !resultCanvas.height) { selectionOutline.hidden = true; return; }
+    const bounds = selectedLayerId === "frame" ? frameLayout(resultCanvas.width, resultCanvas.height) : layer
+      ? layerLayout(resultCanvas.getContext("2d"), layer, resultCanvas.width, resultCanvas.height, layers.indexOf(layer)) : null;
+    if (!bounds) { selectionOutline.hidden = true; return; }
+    const w = resultCanvas.width, h = resultCanvas.height;
+    Object.assign(selectionOutline.style, {
+      left: (bounds.left / w * 100) + "%", top: (bounds.top / h * 100) + "%",
+      width: ((bounds.right - bounds.left) / w * 100) + "%", height: ((bounds.bottom - bounds.top) / h * 100) + "%"
+    });
+    selectionOutline.hidden = false;
+  };
   const renderComposition = () => {
     if (!result.complete || !result.naturalWidth) return;
-    const width = result.naturalWidth;
-    const height = result.naturalHeight;
+    const width = result.naturalWidth, height = result.naturalHeight;
     editorImageSize.textContent = `${width} × ${height} px`;
-    resultCanvas.width = width;
-    resultCanvas.height = height;
+    if (resultCanvas.width !== width) resultCanvas.width = width;
+    if (resultCanvas.height !== height) resultCanvas.height = height;
     const context = resultCanvas.getContext("2d");
     context.clearRect(0, 0, width, height);
     context.drawImage(result, 0, 0, width, height);
@@ -430,62 +480,126 @@
     layers.forEach((layer, index) => {
       if (layer.visible !== false && layer.text.trim()) drawLayer(context, layer, layerLayout(context, layer, width, height, index));
     });
-    try { download.href = resultCanvas.toDataURL("image/png"); } catch { download.href = result.src; }
+    layoutCanvas();
+    renderSelection();
+  };
+
+  const saveActiveEditor = () => {
+    const output = outputs[activeOutputIndex];
+    if (!output?.url) return;
+    output.editor = JSON.parse(JSON.stringify({ layers, frame, selectedLayerId, history, redoHistory, composerZoom }));
+  };
+
+  const exportOutput = async (output) => {
+    const image = new Image();
+    image.src = output.url;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    const editor = output.editor;
+    if (editor) {
+      const previousFrame = frame;
+      try {
+        frame = { ...editor.frame };
+        drawFrame(context, canvas.width, canvas.height);
+        editor.layers.forEach((layer, index) => {
+          if (layer.visible !== false && layer.text.trim()) {
+            const copy = { ...layer };
+            drawLayer(context, copy, layerLayout(context, copy, canvas.width, canvas.height, index));
+          }
+        });
+      } finally { frame = previousFrame; }
+    }
+    return canvas.toDataURL("image/png");
   };
 
   const renderLayerControls = () => {
     layersContainer.replaceChildren();
-    layerCount.textContent = `${layers.length} lớp`;
+    properties.replaceChildren();
+    layerCount.textContent = `${layers.length + (frame.template !== "none" ? 1 : 0)} lớp`;
     layers.forEach((layer, index) => {
       const row = document.createElement("div");
       row.className = `text-layer-row${layer.id === selectedLayerId ? " active" : ""}`;
-      row.addEventListener("click", () => {
-        selectedLayerId = layer.id;
-        renderLayerControls();
+      const select = document.createElement("button");
+      select.type = "button";
+      select.className = "layer-select";
+      select.textContent = "T  " + (layer.text.trim() || `Dòng chữ ${index + 1}`);
+      select.title = layer.text || "Chọn lớp chữ";
+      select.setAttribute("aria-pressed", String(layer.id === selectedLayerId));
+      select.addEventListener("click", () => { selectedLayerId = layer.id; renderLayerControls(); renderSelection(); });
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "layer-toggle";
+      toggle.textContent = layer.visible === false ? "○" : "◉";
+      toggle.title = layer.visible === false ? "Hiện chữ" : "Ẩn chữ";
+      toggle.setAttribute("aria-label", toggle.title);
+      toggle.setAttribute("aria-pressed", String(layer.visible !== false));
+      toggle.addEventListener("click", () => {
+        rememberHistory(); layer.visible = layer.visible === false; renderLayerControls(); renderComposition();
       });
-      const handle = document.createElement("span");
-      handle.className = "layer-drag-handle";
-      handle.textContent = "⠿";
-      handle.title = "Kéo dòng này trên ảnh";
-      const text = document.createElement("input");
-      text.className = "layer-input";
-      text.type = "text";
-      text.maxLength = 120;
-      text.placeholder = `Dòng text ${index + 1}…`;
-      text.value = layer.text;
-      text.setAttribute("aria-label", `Nội dung dòng ${index + 1}`);
-      const size = document.createElement("input");
-      size.className = "layer-size";
-      size.type = "number";
-      size.min = "12";
-      size.max = "240";
-      size.value = String(layer.size);
-      size.title = "Cỡ chữ";
-      const color = document.createElement("input");
-      color.className = "layer-color";
-      color.type = "color";
-      color.value = layer.color;
-      color.title = "Màu chữ";
       const remove = document.createElement("button");
       remove.className = "layer-remove";
       remove.type = "button";
       remove.textContent = "×";
-      remove.title = "Xóa dòng text";
-      remove.disabled = layers.length === 1;
-      text.addEventListener("input", () => { rememberHistory(); selectedLayerId = layer.id; layer.text = text.value; renderComposition(); });
-      size.addEventListener("input", () => { rememberHistory(); selectedLayerId = layer.id; layer.size = clamp(Number.parseInt(size.value, 10) || 48, 12, 240); renderComposition(); });
-      color.addEventListener("input", () => { rememberHistory(); selectedLayerId = layer.id; layer.color = color.value; renderComposition(); });
-      remove.addEventListener("click", (event) => {
-        event.stopPropagation();
+      remove.title = "Xóa lớp chữ";
+      remove.setAttribute("aria-label", "Xóa lớp chữ");
+      remove.addEventListener("click", () => {
         rememberHistory();
-        layers = layers.filter((item) => item.id !== layer.id);
-        selectedLayerId = layers.at(-1)?.id || null;
-        renderLayerControls();
-        renderComposition();
+        layers = layers.filter(item => item.id !== layer.id);
+        if (selectedLayerId === layer.id) selectedLayerId = layers.at(-1)?.id || null;
+        renderLayerControls(); renderComposition();
       });
-      row.append(handle, text, size, color, remove);
+      row.append(select, toggle, remove);
       layersContainer.append(row);
     });
+    if (frame.template !== "none") {
+      const row = document.createElement("div");
+      row.className = "text-layer-row" + (selectedLayerId === "frame" ? " active" : "");
+      const select = document.createElement("button");
+      select.type = "button"; select.className = "layer-select"; select.textContent = "□  Khung";
+      select.setAttribute("aria-pressed", String(selectedLayerId === "frame"));
+      select.addEventListener("click", () => { selectedLayerId = "frame"; renderLayerControls(); renderSelection(); });
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "layer-remove"; remove.textContent = "×"; remove.setAttribute("aria-label", "Xóa khung");
+      remove.addEventListener("click", () => {
+        rememberHistory(); frame.template = "none"; frameTemplate.value = "none";
+        if (selectedLayerId === "frame") selectedLayerId = null;
+        renderLayerControls(); renderComposition();
+      });
+      row.append(select, remove); layersContainer.append(row);
+    }
+    const layer = layers.find(item => item.id === selectedLayerId);
+    properties.hidden = !layer;
+    if (!layer) return;
+    const heading = document.createElement("h3");
+    heading.textContent = "Chỉnh sửa chữ";
+    const text = document.createElement("input");
+    text.className = "layer-input"; text.type = "text"; text.maxLength = 120;
+    text.placeholder = "Nhập nội dung chữ…"; text.value = layer.text;
+    text.setAttribute("aria-label", "Nội dung chữ");
+    const size = document.createElement("input");
+    size.type = "number"; size.min = "12"; size.max = "240"; size.value = String(layer.size);
+    size.className = "layer-size";
+    const color = document.createElement("input");
+    color.type = "color"; color.value = layer.color; color.className = "layer-color";
+    const field = (name, input) => {
+      const label = document.createElement("label");
+      label.append(name, input); return label;
+    };
+    const grid = document.createElement("div"); grid.className = "property-grid";
+    grid.append(field("Cỡ chữ (px)", size), field("Màu chữ", color));
+    text.addEventListener("input", () => {
+      rememberHistory(); layer.text = text.value;
+      const active = layersContainer.querySelector(".text-layer-row.active .layer-select");
+      if (active) active.textContent = "T  " + (layer.text.trim() || "Dòng chữ");
+      renderComposition();
+    });
+    size.addEventListener("input", () => { rememberHistory(); layer.size = clamp(Number.parseInt(size.value, 10) || 48, 12, 240); renderComposition(); });
+    color.addEventListener("input", () => { rememberHistory(); layer.color = color.value; renderComposition(); });
+    properties.append(heading, text, grid);
   };
 
   const resetEditor = () => {
@@ -513,7 +627,7 @@
   };
 
   const setMode = (nextMode) => {
-    if (mode === nextMode) return;
+    if (processing || mode === nextMode) return;
     mode = nextMode;
     updateModeUI();
     resetSelection();
@@ -526,6 +640,17 @@
       const item = document.createElement("li");
       item.className = `queue-item queue-${status}`;
       item.title = displayName(file);
+      if (index === previewIndex) item.classList.add("active");
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      const select = () => {
+        previewIndex = index;
+        preview.src = queuePreviewUrl(file);
+        activeResultName.textContent = displayName(file);
+        renderQueue();
+      };
+      item.addEventListener("click", select);
+      item.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); } });
 
       const image = document.createElement("img");
       image.src = queuePreviewUrl(file);
@@ -543,7 +668,7 @@
       item.append(image, meta);
       fileQueue.append(item);
     });
-    fileQueue.hidden = selectedFiles.length === 0;
+    fileQueue.hidden = selectedFiles.length === 0 || outputs.length > 0;
   };
 
   const renderBatchResults = () => {
@@ -555,6 +680,12 @@
       card.className = `batch-result page-card ${outputStatus}`;
       card.dataset.page = String(index + 1);
       if (index === activeOutputIndex) card.classList.add("active");
+      if (output.url) {
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.addEventListener("click", event => { if (!event.target.closest("a,button")) showOutput(index); });
+        card.addEventListener("keydown", event => { if (event.target === card && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); showOutput(index); } });
+      }
       if (output.url) {
         const image = document.createElement("img");
         image.src = output.url;
@@ -584,6 +715,10 @@
       name.className = "batch-result-name";
       name.textContent = displayName(output.file);
       body.append(name);
+      const detail = document.createElement("small");
+      detail.className = "batch-result-status";
+      detail.textContent = outputStatus === "done" ? "Hoàn tất" : outputStatus === "error" ? (output.error || "Lỗi") : outputStatus === "processing" ? "Đang xử lý" : "Đang chờ";
+      body.append(detail);
       if (output.url) {
         const actions = document.createElement("div");
         actions.className = "batch-result-actions";
@@ -593,7 +728,8 @@
         edit.addEventListener("click", () => showOutput(index));
         const rawDownload = document.createElement("a");
         rawDownload.href = output.url;
-        rawDownload.download = `kokow-${safeName(output.file)}.png`;
+        const extension = output.url.startsWith("data:image/jpeg") ? "jpg" : output.url.startsWith("data:image/webp") ? "webp" : "png";
+        rawDownload.download = `kokow-${safeName(output.file)}.${extension}`;
         rawDownload.textContent = mode === "clean" ? "Tải clean" : "Tải ảnh";
         actions.append(edit, rawDownload);
         body.append(actions);
@@ -606,6 +742,8 @@
   const showOutput = (index, shouldScroll = true) => {
     const output = outputs[index];
     if (!output?.url) return;
+    if (activeOutputIndex === index) return;
+    saveActiveEditor();
     document.body.classList.add("editor-active");
     activeOutputIndex = index;
     activeResultName.textContent = displayName(output.file);
@@ -616,13 +754,20 @@
     textEditor.hidden = false;
     resultActions.hidden = false;
     resetEditor();
+    if (output.editor) {
+      ({layers, frame, selectedLayerId, history, redoHistory, composerZoom} = JSON.parse(JSON.stringify(output.editor)));
+      frameTemplate.value = frame.template;
+      renderLayerControls();
+      updateHistoryButtons();
+    }
     result.src = output.url;
-    download.href = output.url;
+    download.href = "#";
     download.download = outputFileName(output, new Set());
     resultSection.hidden = false;
     renderBatchResults();
     if (result.complete) renderComposition();
-    if (shouldScroll) resultSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    syncWorkspace();
+    if (shouldScroll && window.matchMedia("(max-width: 760px)").matches) resultSection.scrollIntoView({ block: "start" });
   };
 
   const canvasPoint = (event) => {
@@ -674,7 +819,7 @@
       layers.push(layer);
       selectedLayerId = layer.id;
       renderLayerControls();
-      layersContainer.querySelector(".text-layer-row:last-child .layer-input")?.focus();
+      properties.querySelector(".layer-input")?.focus();
       event.preventDefault();
       return;
     }
@@ -686,12 +831,16 @@
       frame.width = null;
       frame.height = null;
       frameTemplate.value = frame.template;
+      frameLayout(resultCanvas.width, resultCanvas.height);
+      frame.x = clamp(point.x, frame.width / 2, resultCanvas.width - frame.width / 2);
+      frame.y = clamp(point.y, frame.height / 2, resultCanvas.height - frame.height / 2);
       renderComposition();
     }
-    const target = findTarget(point);
-    if (!target) return;
-    selectedLayerId = target.kind === "text" ? target.layer.id : null;
+    const target = composerTool === "frame" && frame.template !== "none" ? { kind: "frame" } : findTarget(point);
+    if (!target) { selectedLayerId = null; renderLayerControls(); renderSelection(); return; }
+    selectedLayerId = target.kind === "text" ? target.layer.id : "frame";
     renderLayerControls();
+    renderSelection();
     rememberHistory();
     drag = {
       kind: target.kind,
@@ -734,7 +883,7 @@
     selectedLayerId = layer.id;
     renderLayerControls();
     renderComposition();
-    layersContainer.querySelector(".text-layer-row:last-child .layer-input")?.focus();
+    properties.querySelector(".layer-input")?.focus();
   });
 
   frameTemplate.addEventListener("change", () => {
@@ -744,6 +893,8 @@
     frame.y = null;
     frame.width = null;
     frame.height = null;
+    selectedLayerId = frame.template === "none" ? layers[0]?.id || null : "frame";
+    renderLayerControls();
     renderComposition();
   });
 
@@ -755,6 +906,7 @@
   composerTools.forEach((button) => button.addEventListener("click", () => setComposerTool(button.dataset.composerTool)));
 
   const pickFiles = (fileList) => {
+    if (processing) return;
     const incoming = Array.from(fileList || []);
     const valid = incoming.filter((file) => ACCEPTED_TYPES.has(file.type) && file.size <= MAX_FILE_SIZE);
     if (!valid.length) {
@@ -763,7 +915,13 @@
     }
     releaseQueuePreviewUrls();
     selectedFiles = valid.slice(0, MAX_FILES);
+    document.body.classList.add("has-images");
+    previewIndex = 0;
     outputs = [];
+    batchResults.replaceChildren();
+    pageCount.textContent = selectedFiles.length;
+    resultCount.textContent = `0/${selectedFiles.length} ảnh`;
+    setProgress(0, selectedFiles.length);
     activeOutputIndex = -1;
     const totalBytes = selectedFiles.reduce((total, file) => total + file.size, 0);
     fileMeta.hidden = false;
@@ -774,6 +932,8 @@
     releasePreviewUrl();
     previewUrl = URL.createObjectURL(selectedFiles[0]);
     preview.src = previewUrl;
+    activeResultName.textContent = displayName(selectedFiles[0]);
+    editorImageSize.textContent = "—";
     preview.hidden = false;
     empty.hidden = true;
     setState(selectedFiles.length === 1 ? "Đã chọn" : `${selectedFiles.length} ảnh`, true);
@@ -784,6 +944,10 @@
     resultSection.hidden = true;
     document.body.classList.remove("editor-active");
     resetEditor();
+    textEditor.hidden = true;
+    resultActions.hidden = true;
+    updateDownloadAll();
+    syncWorkspace();
     const ignored = incoming.length - selectedFiles.length;
     setStatus(ignored > 0
       ? `Đã thêm ${selectedFiles.length} ảnh · bỏ qua ${ignored} file không hợp lệ.`
@@ -791,15 +955,23 @@
   };
 
   const resetSelection = () => {
+    if (processing) return;
+    document.body.classList.remove("has-images");
     releasePreviewUrl();
     releaseQueuePreviewUrls();
     selectedFiles = [];
     outputs = [];
+    batchResults.replaceChildren();
+    pageCount.textContent = "0";
+    resultCount.textContent = "Chưa có ảnh";
+    setProgress(0, 0);
+    activeResultName.textContent = "";
+    editorImageSize.textContent = "—";
     activeOutputIndex = -1;
     input.value = "";
     folderInput.value = "";
-    label.textContent = mode === "clean" ? "Chọn ảnh hoặc cả folder" : "Chọn ảnh có sẵn hoặc cả folder";
-    fileHint.textContent = mode === "clean" ? "Kéo thả hoặc chọn từ máy tính" : "Chọn ảnh để vào editor trực tiếp";
+    label.textContent = "Kéo thả ảnh vào đây";
+    fileHint.textContent = "JPG · PNG · WEBP · tối đa 25 MB / ảnh";
     fileMeta.hidden = true;
     fileQueue.replaceChildren();
     fileQueue.hidden = true;
@@ -818,6 +990,8 @@
     resultSection.hidden = true;
     document.body.classList.remove("editor-active");
     resetEditor();
+    updateDownloadAll();
+    syncWorkspace();
     setStatus(mode === "clean" ? "Sẵn sàng · Chọn ảnh để tiếp tục." : "Sẵn sàng · Chọn ảnh để ghép text.");
   };
 
@@ -858,6 +1032,7 @@
 
   const chooseFolder = async (event) => {
     event.stopPropagation();
+    if (processing) return;
     folderInput.value = "";
     if (typeof window.showDirectoryPicker === "function") {
       try {
@@ -888,12 +1063,12 @@
   input.addEventListener("change", () => pickFiles(input.files));
   folderInput.addEventListener("change", () => pickFiles(folderInput.files));
   dropzone.addEventListener("click", (event) => {
-    if (!event.target.closest("button")) input.click();
+    if (!processing && !event.target.closest("button")) input.click();
   });
   dropzone.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      input.click();
+      if (!processing) input.click();
     }
   });
   ["dragenter", "dragover"].forEach((name) => dropzone.addEventListener(name, (event) => {
@@ -912,11 +1087,25 @@
     setStatus("Preview đã cập nhật trên canvas · không chạy thêm model.");
   });
   result.addEventListener("load", renderComposition);
+  preview.addEventListener("load", () => {
+    if (!document.body.classList.contains("editor-active")) editorImageSize.textContent = `${preview.naturalWidth} × ${preview.naturalHeight} px`;
+  });
+  download.addEventListener("click", event => {
+    if (!result.complete || !result.naturalWidth || activeOutputIndex < 0) { event.preventDefault(); return; }
+    try {
+      renderComposition();
+      download.href = resultCanvas.toDataURL("image/png");
+    } catch {
+      event.preventDefault();
+      setStatus("Không thể xuất ảnh PNG", true);
+    }
+  });
 
   button.addEventListener("click", async () => {
     if (!selectedFiles.length || processing) return;
     processing = true;
     button.disabled = true;
+    processLabel.textContent = mode === "clean" ? "Đang làm sạch…" : "Đang mở ảnh…";
     clearButton.disabled = true;
     outputs = selectedFiles.map((file) => ({ file, url: null, error: null, status: "queued" }));
     activeOutputIndex = -1;
@@ -930,11 +1119,12 @@
     resultSummaryDetail.textContent = mode === "clean" ? "Đang làm sạch lần lượt từng ảnh" : "Đang mở ảnh để ghép text";
     resultSection.hidden = false;
     document.body.classList.add("editor-active");
+    syncWorkspace();
     renderQueue();
     renderBatchResults();
     const count = selectedFiles.length;
     resultCount.textContent = `0/${count} ảnh đang xử lý`;
-    requestAnimationFrame(() => resultSection.scrollIntoView({ behavior: "smooth", block: "start" }));
+    setProgress(0, count);
     for (let index = 0; index < count; index += 1) {
       const file = selectedFiles[index];
       outputs[index].status = "processing";
@@ -959,7 +1149,8 @@
       resultCount.textContent = activeCount
         ? `${readyCount}/${count} ảnh sẵn sàng · ${activeCount} đang xử lý`
         : `${readyCount}/${count} ảnh sẵn sàng`;
-      if (outputs[index].url) showOutput(index, false);
+      setProgress(index + 1, count);
+      if (outputs[index].url && activeOutputIndex < 0) showOutput(index, false);
     }
     const successCount = outputs.filter((output) => output.url).length;
     const failedCount = outputs.length - successCount;
@@ -979,10 +1170,13 @@
           : `Đã mở ${successCount} ảnh · sẵn sàng ghép text.`));
     } else {
       setState("Có lỗi");
+      resultSection.hidden = true;
+      document.body.classList.remove("editor-active");
       setStatus("Không có ảnh nào được xử lý thành công.", true);
     }
     updateDownloadAll();
     processing = false;
+    syncWorkspace();
     clearButton.disabled = false;
     button.disabled = selectedFiles.length === 0;
     updateModeUI();
@@ -994,4 +1188,6 @@
   setComposerTool("select");
   updateHistoryButtons();
   resetEditor();
+  syncWorkspace();
 })();
+
