@@ -2,6 +2,7 @@
 .tools/
 zig-out/
 .cache/
+.DS_Store
 __pycache__/
 *.pyc
 *.tsbuildinfo

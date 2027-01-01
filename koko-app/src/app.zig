@@ -4,7 +4,6 @@ const settings_mod = @import("config/settings.zig");
 const storage_client = @import("infrastructure/storage/kokob/client.zig");
 const shops_repository = @import("modules/shops/repository.zig").Repository;
 const ShopsService = @import("modules/shops/service.zig").Service;
-const logger_mod = @import("infrastructure/logging/logger.zig");
 const auth = @import("infrastructure/auth/guard.zig");
 const request_id = @import("middleware/request_id.zig");
 const openapi = @import("routes/openapi.zig");
@@ -46,7 +45,6 @@ pub const App = struct {
 };
 
 const Services = struct {
-    logger: logger_mod.Logger,
     storage: storage_client.Client,
     health_repository: HealthRepository,
     health_service: HealthService,
@@ -80,7 +78,6 @@ pub fn create(allocator: std.mem.Allocator, io: std.Io, settings: *const setting
     const services = try allocator.create(Services);
     errdefer allocator.destroy(services);
     services.* = .{
-        .logger = .{},
         .storage = .{ .allocator = allocator, .io = io },
         .health_repository = undefined,
         .health_service = undefined,
@@ -112,7 +109,6 @@ pub fn create(allocator: std.mem.Allocator, io: std.Io, settings: *const setting
     try http.use(request_id.handler);
     try http.get("/openapi.json", openapi.handle);
     try http.provide(storage_client.Client, &services.storage);
-    try http.provide(logger_mod.Logger, &services.logger);
     try services.guard.install(&http, if (settings.bearer) |secret| secret.bytes else null);
     try health.register(&http, &services.health_service);
     try greeting.register(&http, &services.greeting_service);
