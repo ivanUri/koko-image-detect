@@ -13,4 +13,4 @@ API tương thích với frontend cũ:
 - `GET /health`
 - `POST /process` với JSON `{ filename, image_base64 }`
 
-Model được đọc từ `F:\manga-translation\models`.
+Model được đọc từ thư mục `models` ở root của repository.

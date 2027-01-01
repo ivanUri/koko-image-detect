@@ -1,13 +1,13 @@
 # KokoW image localization
 
-Bản mở rộng của KokoW dùng cho ảnh sản phẩm. Worker Zig và frontend native đều chạy bằng Zig, dùng ONNX Runtime native và model tại `F:\manga-translation`.
+Bản mở rộng của KokoW dùng cho ảnh sản phẩm. Worker Zig và frontend native đều chạy bằng Zig, dùng ONNX Runtime native và model trong chính thư mục `models` của repository.
 
 ## Chạy nhanh
 
 Từ PowerShell:
 
 ```powershell
-cd F:\kokoW-image-localization
+cd F:\koko-image-detect
 .\START_IMAGE_TOOL.ps1
 ```
 

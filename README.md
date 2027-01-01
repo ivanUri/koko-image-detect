@@ -13,11 +13,11 @@ Requirements:
 - Zig 0.17.1
 - ONNX Runtime 1.20.1 (win-x64), unpacked to
   `image-worker-zig/third_party/onnxruntime/onnxruntime-win-x64-1.20.1/`
-- Models under `F:\manga-translation\models\`:
+- Models under the repository's `models\` directory:
   `comictextdetector.pt.onnx` and `lama\lama_fp32.onnx`
 
-The repository and model paths are currently hard-coded
-(`START_IMAGE_TOOL.ps1`, `image-worker-zig/src/main.zig`).
+The launcher resolves the repository from `START_IMAGE_TOOL.ps1`; the worker
+uses the local `models\` directory, so this clone is self-contained.
 
 ```powershell
 .\START_IMAGE_TOOL.ps1

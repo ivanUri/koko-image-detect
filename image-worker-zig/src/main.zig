@@ -338,9 +338,9 @@ fn encodeBase64(allocator: std.mem.Allocator, value: []const u8) ![]u8 {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const detector = c.koko_ort_create("F:\\manga-translation\\models\\comictextdetector.pt.onnx") orelse return error.DetectorModelUnavailable;
+    const detector = c.koko_ort_create("models\\comictextdetector.pt.onnx") orelse return error.DetectorModelUnavailable;
     defer c.koko_ort_destroy(detector);
-    const inpainter = c.koko_ort_create("F:\\manga-translation\\models\\lama\\lama_fp32.onnx") orelse return error.InpaintingModelUnavailable;
+    const inpainter = c.koko_ort_create("models\\lama\\lama_fp32.onnx") orelse return error.InpaintingModelUnavailable;
     defer c.koko_ort_destroy(inpainter);
     processor = .{ .detector = detector, .inpainter = inpainter };
     const args = try init.minimal.args.toSlice(init.arena.allocator());
