@@ -24,12 +24,20 @@
     </section>
 
     <section class="workspace" aria-labelledby="workspace-title">
+      <div class="mode-switch" role="tablist" aria-label="Chọn tính năng">
+        <button id="clean-mode-button" class="mode-tab active" type="button" role="tab" aria-selected="true">
+          <span class="mode-number">01</span><span><strong>Làm sạch ảnh</strong><small>Xóa chữ/chi tiết cũ bằng worker</small></span>
+        </button>
+        <button id="text-mode-button" class="mode-tab" type="button" role="tab" aria-selected="false">
+          <span class="mode-number">02</span><span><strong>Ghép text</strong><small>Dùng ảnh có sẵn, không chạy clean</small></span>
+        </button>
+      </div>
       <div class="section-heading">
         <div>
           <p class="eyebrow">WORKFLOW</p>
           <h2 id="workspace-title">Chọn ảnh để bắt đầu</h2>
         </div>
-        <p class="section-note">JPG, PNG hoặc WebP · tối đa 25 MB</p>
+        <p class="section-note" id="mode-note">Ảnh sẽ được làm sạch bằng Zig + ONNX Runtime</p>
       </div>
 
       <div class="tool-grid">
@@ -37,8 +45,8 @@
           <div class="panel-title">
             <span class="step-number">01</span>
             <div>
-              <h3>Ảnh gốc</h3>
-              <p>Tải lên ảnh cần xóa chữ</p>
+              <h3 id="source-title">Ảnh cần làm sạch</h3>
+              <p id="source-description">Tải lên ảnh cần xóa chữ/chi tiết cũ</p>
             </div>
           </div>
 
@@ -97,8 +105,11 @@
         <p class="section-note" id="result-count">Sẵn sàng để tải xuống</p>
       </div>
       <div class="result-card">
-        <div class="result-media"><div class="active-result-name" id="active-result-name"></div><img id="result" alt="Ảnh đã xóa chữ" hidden><canvas id="result-canvas" role="img" aria-label="Ảnh đã clean và chèn text"></canvas></div>
-        <div class="text-editor" id="text-editor">
+        <div class="result-media">
+          <div class="result-media-placeholder" id="active-result-placeholder"><span class="large-spinner"></span><strong>Đang chờ ảnh đầu tiên</strong><small>Kết quả sẽ xuất hiện ngay khi xử lý xong từng ảnh</small></div>
+          <div class="active-result-name" id="active-result-name"></div><img id="result" alt="Ảnh đã xóa chữ" hidden><canvas id="result-canvas" role="img" aria-label="Ảnh đã clean và chèn text"></canvas>
+        </div>
+        <div class="text-editor" id="text-editor" hidden>
           <div class="text-editor-heading">
             <div>
               <span class="step-number">03</span>
@@ -123,16 +134,19 @@
           </div>
           <p class="text-hint">Kéo từng dòng text hoặc mẫu nền/khung trực tiếp trên ảnh để đặt đúng vị trí.</p>
         </div>
-        <div class="result-actions">
+        <div class="result-actions" id="result-actions" hidden>
           <div class="result-summary">
             <span class="result-dot" aria-hidden="true"></span>
-            <div><strong>PROCESS COMPLETE</strong><small>Đã xử lý bởi Zig + ONNX Runtime</small></div>
+            <div><strong id="result-summary-label">PROCESS COMPLETE</strong><small id="result-summary-detail">Đã xử lý bởi Zig + ONNX Runtime</small></div>
           </div>
           <a id="download" class="action" download="kokow-localized.png">Tải ảnh PNG <span class="action-arrow" aria-hidden="true">↓</span></a>
         </div>
       </div>
       <div class="batch-results-shell">
-        <div class="batch-results-heading"><h3>Danh sách ảnh</h3><span>Chọn ảnh để chỉnh text/khung</span></div>
+        <div class="batch-results-heading">
+          <div><h3>Danh sách ảnh</h3><span>Chọn ảnh để chỉnh text/khung</span></div>
+          <button id="download-all" class="batch-download-all" type="button" disabled>Tải toàn bộ (.zip)</button>
+        </div>
         <div class="batch-results" id="batch-results"></div>
       </div>
     </section>

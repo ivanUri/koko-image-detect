@@ -3,6 +3,13 @@
   const MAX_FILES = 100;
   const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
+  const cleanModeButton = document.querySelector("#clean-mode-button");
+  const textModeButton = document.querySelector("#text-mode-button");
+  const modeNote = document.querySelector("#mode-note");
+  const sourceTitle = document.querySelector("#source-title");
+  const sourceDescription = document.querySelector("#source-description");
+  const resultSummaryLabel = document.querySelector("#result-summary-label");
+  const resultSummaryDetail = document.querySelector("#result-summary-detail");
   const input = document.querySelector("#image-input");
   const folderInput = document.querySelector("#folder-input");
   const browseFilesButton = document.querySelector("#browse-files-button");
@@ -23,19 +30,25 @@
   const fileSize = document.querySelector("#file-size");
   const resultSection = document.querySelector("#result-section");
   const resultCount = document.querySelector("#result-count");
+  const activeResultPlaceholder = document.querySelector("#active-result-placeholder");
+  const textEditor = document.querySelector("#text-editor");
+  const resultActions = document.querySelector("#result-actions");
   const activeResultName = document.querySelector("#active-result-name");
   const result = document.querySelector("#result");
   const resultCanvas = document.querySelector("#result-canvas");
   const download = document.querySelector("#download");
+  const downloadAll = document.querySelector("#download-all");
   const batchResults = document.querySelector("#batch-results");
   const layersContainer = document.querySelector("#text-layers");
   const addLineButton = document.querySelector("#add-line-button");
   const frameTemplate = document.querySelector("#frame-template");
 
+  let mode = "clean";
   let selectedFiles = [];
   let outputs = [];
   let activeOutputIndex = -1;
   let previewUrl = null;
+  const queuePreviewUrls = new Map();
   let processing = false;
   let layers = [];
   let frame = { template: "none", x: null, y: null, width: null, height: null };
@@ -53,6 +66,126 @@
   const displayName = (file) => file.webkitRelativePath || file.name;
 
   const safeName = (file) => file.name.replace(/\.[^/.]+$/, "").replace(/[^a-z0-9_-]+/gi, "-").replace(/^-|-$/g, "") || "image";
+
+  const outputFileName = (output, usedNames) => {
+    const suffix = mode === "clean" ? "localized" : "text";
+    const base = `kokow-${safeName(output.file)}-${suffix}`;
+    let name = `${base}.png`;
+    let number = 2;
+    while (usedNames.has(name)) name = `${base}-${number++}.png`;
+    usedNames.add(name);
+    return name;
+  };
+
+  const dataUrlBytes = (dataUrl) => {
+    const separator = dataUrl.indexOf(",");
+    if (separator < 0) throw new Error("Kết quả ảnh không hợp lệ");
+    const encoded = dataUrl.slice(separator + 1);
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  };
+
+  const crc32 = (bytes) => {
+    let crc = 0xffffffff;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+
+  const writeZip = (entries) => {
+    const encoder = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    let centralSize = 0;
+
+    const write16 = (view, position, value) => view.setUint16(position, value, true);
+    const write32 = (view, position, value) => view.setUint32(position, value, true);
+
+    entries.forEach(({ name, data }) => {
+      const nameBytes = encoder.encode(name);
+      const checksum = crc32(data);
+      const local = new Uint8Array(30 + nameBytes.length + data.length);
+      const localView = new DataView(local.buffer);
+      write32(localView, 0, 0x04034b50);
+      write16(localView, 4, 20);
+      write16(localView, 6, 0x800);
+      write16(localView, 8, 0);
+      write32(localView, 14, checksum);
+      write32(localView, 18, data.length);
+      write32(localView, 22, data.length);
+      write16(localView, 26, nameBytes.length);
+      local.set(nameBytes, 30);
+      local.set(data, 30 + nameBytes.length);
+      localParts.push(local);
+
+      const central = new Uint8Array(46 + nameBytes.length);
+      const centralView = new DataView(central.buffer);
+      write32(centralView, 0, 0x02014b50);
+      write16(centralView, 4, 20);
+      write16(centralView, 6, 20);
+      write16(centralView, 8, 0x800);
+      write16(centralView, 10, 0);
+      write32(centralView, 16, checksum);
+      write32(centralView, 20, data.length);
+      write32(centralView, 24, data.length);
+      write16(centralView, 28, nameBytes.length);
+      write32(centralView, 42, offset);
+      central.set(nameBytes, 46);
+      centralParts.push(central);
+      offset += local.length;
+      centralSize += central.length;
+    });
+
+    const end = new Uint8Array(22);
+    const endView = new DataView(end.buffer);
+    write32(endView, 0, 0x06054b50);
+    write16(endView, 8, entries.length);
+    write16(endView, 10, entries.length);
+    write32(endView, 12, centralSize);
+    write32(endView, 16, offset);
+    return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
+  };
+
+  const readyOutputs = () => outputs.filter((output) => output.url);
+
+  const updateDownloadAll = () => {
+    const count = readyOutputs().length;
+    downloadAll.disabled = count === 0;
+    downloadAll.textContent = count ? `Tải toàn bộ (${count})` : "Tải toàn bộ (.zip)";
+  };
+
+  const downloadAllOutputs = async () => {
+    const ready = readyOutputs();
+    if (!ready.length) return;
+    const previousLabel = downloadAll.textContent;
+    downloadAll.disabled = true;
+    downloadAll.textContent = "Đang tạo ZIP…";
+    try {
+      const usedNames = new Set();
+      const entries = ready.map((output) => ({
+        name: outputFileName(output, usedNames),
+        data: dataUrlBytes(output.url),
+      }));
+      const zipUrl = URL.createObjectURL(writeZip(entries));
+      const link = document.createElement("a");
+      link.href = zipUrl;
+      link.download = `kokow-${mode === "clean" ? "localized" : "text"}-images.zip`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(zipUrl), 1000);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Không thể tạo file ZIP", true);
+    } finally {
+      downloadAll.disabled = false;
+      downloadAll.textContent = previousLabel;
+    }
+  };
 
   const formatBytes = (bytes) => {
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
@@ -74,6 +207,16 @@
   const releasePreviewUrl = () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
+  };
+
+  const releaseQueuePreviewUrls = () => {
+    queuePreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+    queuePreviewUrls.clear();
+  };
+
+  const queuePreviewUrl = (file) => {
+    if (!queuePreviewUrls.has(file)) queuePreviewUrls.set(file, URL.createObjectURL(file));
+    return queuePreviewUrls.get(file);
   };
 
   const roundRect = (context, x, y, width, height, radius) => {
@@ -246,22 +389,51 @@
     renderLayerControls();
   };
 
+  const updateModeUI = () => {
+    const clean = mode === "clean";
+    cleanModeButton.classList.toggle("active", clean);
+    textModeButton.classList.toggle("active", !clean);
+    cleanModeButton.setAttribute("aria-selected", String(clean));
+    textModeButton.setAttribute("aria-selected", String(!clean));
+    modeNote.textContent = clean ? "Ảnh sẽ được làm sạch bằng Zig + ONNX Runtime" : "Ảnh được giữ nguyên · chỉ ghép text trên trình duyệt";
+    sourceTitle.textContent = clean ? "Ảnh cần làm sạch" : "Ảnh có sẵn";
+    sourceDescription.textContent = clean ? "Tải lên ảnh cần xóa chữ/chi tiết cũ" : "Tải ảnh muốn thêm text, không chạy clean";
+    processLabel.textContent = selectedFiles.length
+      ? (clean ? `Làm sạch ${selectedFiles.length} ảnh` : `Mở editor với ${selectedFiles.length} ảnh`)
+      : (clean ? "Phát hiện và xóa chữ" : "Mở trình ghép text");
+  };
+
+  const setMode = (nextMode) => {
+    if (mode === nextMode) return;
+    mode = nextMode;
+    updateModeUI();
+    resetSelection();
+  };
+
   const renderQueue = () => {
     fileQueue.replaceChildren();
-    selectedFiles.slice(0, 6).forEach((file) => {
+    selectedFiles.forEach((file, index) => {
+      const status = outputs[index]?.status || "queued";
       const item = document.createElement("li");
+      item.className = `queue-item queue-${status}`;
+      item.title = displayName(file);
+
+      const image = document.createElement("img");
+      image.src = queuePreviewUrl(file);
+      image.alt = "";
+      const meta = document.createElement("div");
+      meta.className = "queue-meta";
       const name = document.createElement("span");
-      name.textContent = displayName(file);
-      item.append(name);
+      name.className = "queue-name";
+      name.textContent = file.name;
+      const state = document.createElement("span");
+      state.className = "queue-status";
+      state.textContent = status === "processing" ? "Đang xử lý" :
+        status === "done" ? "Xong" : status === "error" ? "Lỗi" : "Chờ";
+      meta.append(name, state);
+      item.append(image, meta);
       fileQueue.append(item);
     });
-    if (selectedFiles.length > 6) {
-      const item = document.createElement("li");
-      const name = document.createElement("span");
-      name.textContent = `+ ${selectedFiles.length - 6} ảnh khác`;
-      item.append(name);
-      fileQueue.append(item);
-    }
     fileQueue.hidden = selectedFiles.length === 0;
   };
 
@@ -269,18 +441,31 @@
     batchResults.replaceChildren();
     outputs.forEach((output, index) => {
       const card = document.createElement("article");
-      card.className = "batch-result";
+      const outputStatus = output.status || (output.url ? "done" : "queued");
+      card.className = `batch-result ${outputStatus}`;
       if (index === activeOutputIndex) card.classList.add("active");
       if (output.url) {
         const image = document.createElement("img");
         image.src = output.url;
         image.alt = output.file.name;
         card.append(image);
-      } else {
+      } else if (outputStatus === "error") {
         const error = document.createElement("div");
         error.className = "batch-result-error";
         error.textContent = "Không xử lý được";
         card.append(error);
+      } else {
+        const placeholder = document.createElement("div");
+        placeholder.className = "batch-result-placeholder";
+        if (outputStatus === "processing") {
+          const spinner = document.createElement("span");
+          spinner.className = "batch-result-spinner";
+          placeholder.append(spinner);
+        }
+        const state = document.createElement("small");
+        state.textContent = outputStatus === "processing" ? "Đang xử lý…" : "Đang chờ…";
+        placeholder.append(state);
+        card.append(placeholder);
       }
       const body = document.createElement("div");
       body.className = "batch-result-body";
@@ -298,7 +483,7 @@
         const rawDownload = document.createElement("a");
         rawDownload.href = output.url;
         rawDownload.download = `kokow-${safeName(output.file)}.png`;
-        rawDownload.textContent = "Tải clean";
+        rawDownload.textContent = mode === "clean" ? "Tải clean" : "Tải ảnh";
         actions.append(edit, rawDownload);
         body.append(actions);
       }
@@ -307,19 +492,22 @@
     });
   };
 
-  const showOutput = (index) => {
+  const showOutput = (index, shouldScroll = true) => {
     const output = outputs[index];
     if (!output?.url) return;
     activeOutputIndex = index;
     activeResultName.textContent = displayName(output.file);
+    activeResultPlaceholder.hidden = true;
+    textEditor.hidden = false;
+    resultActions.hidden = false;
     resetEditor();
     result.src = output.url;
     download.href = output.url;
-    download.download = `kokow-${safeName(output.file)}-localized.png`;
+      download.download = outputFileName(output, new Set());
     resultSection.hidden = false;
     renderBatchResults();
     if (result.complete) renderComposition();
-    resultSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (shouldScroll) resultSection.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const canvasPoint = (event) => {
@@ -403,6 +591,7 @@
       setStatus("Không tìm thấy ảnh hợp lệ. Chỉ nhận JPG, PNG hoặc WebP nhỏ hơn 25 MB.", true);
       return;
     }
+    releaseQueuePreviewUrls();
     selectedFiles = valid.slice(0, MAX_FILES);
     outputs = [];
     activeOutputIndex = -1;
@@ -419,22 +608,27 @@
     empty.hidden = true;
     setState(selectedFiles.length === 1 ? "Đã chọn" : `${selectedFiles.length} ảnh`, true);
     button.disabled = false;
-    processLabel.textContent = `Làm sạch ${selectedFiles.length} ảnh`;
+    processLabel.textContent = selectedFiles.length
+      ? (mode === "clean" ? `Làm sạch ${selectedFiles.length} ảnh` : `Mở editor với ${selectedFiles.length} ảnh`)
+      : (mode === "clean" ? "Phát hiện và xóa chữ" : "Mở trình ghép text");
     resultSection.hidden = true;
     resetEditor();
     const ignored = incoming.length - selectedFiles.length;
-    setStatus(ignored > 0 ? `Đã thêm ${selectedFiles.length} ảnh · bỏ qua ${ignored} file không hợp lệ.` : `Đã thêm ${selectedFiles.length} ảnh vào hàng đợi.`);
+    setStatus(ignored > 0
+      ? `Đã thêm ${selectedFiles.length} ảnh · bỏ qua ${ignored} file không hợp lệ.`
+      : (mode === "clean" ? `Đã thêm ${selectedFiles.length} ảnh vào hàng đợi làm sạch.` : `Đã thêm ${selectedFiles.length} ảnh để ghép text.`));
   };
 
   const resetSelection = () => {
     releasePreviewUrl();
+    releaseQueuePreviewUrls();
     selectedFiles = [];
     outputs = [];
     activeOutputIndex = -1;
     input.value = "";
     folderInput.value = "";
-    label.textContent = "Chọn ảnh hoặc cả folder";
-    fileHint.textContent = "Kéo thả hoặc chọn từ máy tính";
+    label.textContent = mode === "clean" ? "Chọn ảnh hoặc cả folder" : "Chọn ảnh có sẵn hoặc cả folder";
+    fileHint.textContent = mode === "clean" ? "Kéo thả hoặc chọn từ máy tính" : "Chọn ảnh để vào editor trực tiếp";
     fileMeta.hidden = true;
     fileQueue.replaceChildren();
     fileQueue.hidden = true;
@@ -444,12 +638,15 @@
     empty.hidden = false;
     setState("Chưa có ảnh");
     button.disabled = true;
-    processLabel.textContent = "Phát hiện và xóa chữ";
+    processLabel.textContent = mode === "clean" ? "Phát hiện và xóa chữ" : "Mở trình ghép text";
     resultCanvas.width = 0;
     resultCanvas.height = 0;
+    activeResultPlaceholder.hidden = false;
+    textEditor.hidden = true;
+    resultActions.hidden = true;
     resultSection.hidden = true;
     resetEditor();
-    setStatus("Sẵn sàng · Chọn ảnh để tiếp tục.");
+    setStatus(mode === "clean" ? "Sẵn sàng · Chọn ảnh để tiếp tục." : "Sẵn sàng · Chọn ảnh để ghép text.");
   };
 
   const readAsDataUrl = (file) => new Promise((resolve, reject) => {
@@ -474,8 +671,48 @@
     return "data:" + payload.mime + ";base64," + payload.image_base64;
   };
 
-  browseFilesButton.addEventListener("click", () => input.click());
-  browseFolderButton.addEventListener("click", () => folderInput.click());
+  const collectFolderFiles = async (directory, files = []) => {
+    for await (const entry of directory.values()) {
+      if (files.length >= MAX_FILES) break;
+      if (entry.kind === "file") {
+        const file = await entry.getFile();
+        if (ACCEPTED_TYPES.has(file.type) && file.size <= MAX_FILE_SIZE) files.push(file);
+      } else if (entry.kind === "directory") {
+        await collectFolderFiles(entry, files);
+      }
+    }
+    return files;
+  };
+
+  const chooseFolder = async (event) => {
+    event.stopPropagation();
+    folderInput.value = "";
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const directory = await window.showDirectoryPicker({ mode: "read" });
+        const files = await collectFolderFiles(directory);
+        if (!files.length) {
+          setStatus("Folder không có ảnh JPG, PNG hoặc WebP hợp lệ.", true);
+          return;
+        }
+        pickFiles(files);
+      } catch (error) {
+        if (error?.name !== "AbortError") setStatus("Không thể đọc folder. Hãy kiểm tra quyền truy cập.", true);
+      }
+      return;
+    }
+    if ("webkitdirectory" in folderInput) {
+      folderInput.click();
+      return;
+    }
+    setStatus("Trình duyệt này chưa hỗ trợ chọn folder. Hãy dùng Chrome hoặc Edge.", true);
+  };
+
+  browseFilesButton.addEventListener("click", () => {
+    input.value = "";
+    input.click();
+  });
+  browseFolderButton.addEventListener("click", chooseFolder);
   input.addEventListener("change", () => pickFiles(input.files));
   folderInput.addEventListener("change", () => pickFiles(folderInput.files));
   dropzone.addEventListener("click", (event) => {
@@ -497,6 +734,7 @@
   }));
   dropzone.addEventListener("drop", (event) => pickFiles(event.dataTransfer?.files));
   clearButton.addEventListener("click", resetSelection);
+  downloadAll.addEventListener("click", downloadAllOutputs);
   result.addEventListener("load", renderComposition);
 
   button.addEventListener("click", async () => {
@@ -504,38 +742,77 @@
     processing = true;
     button.disabled = true;
     clearButton.disabled = true;
-    outputs = [];
-    resultSection.hidden = true;
+    outputs = selectedFiles.map((file) => ({ file, url: null, error: null, status: "queued" }));
+    activeOutputIndex = -1;
+    updateDownloadAll();
+    activeResultPlaceholder.hidden = false;
+    textEditor.hidden = true;
+    resultActions.hidden = true;
+    resultCanvas.width = 0;
+    resultCanvas.height = 0;
+    resultSummaryLabel.textContent = mode === "clean" ? "PROCESSING" : "PREPARING";
+    resultSummaryDetail.textContent = mode === "clean" ? "Đang làm sạch lần lượt từng ảnh" : "Đang mở ảnh để ghép text";
+    resultSection.hidden = false;
+    renderQueue();
+    renderBatchResults();
     const count = selectedFiles.length;
+    resultCount.textContent = `0/${count} ảnh đang xử lý`;
+    requestAnimationFrame(() => resultSection.scrollIntoView({ behavior: "smooth", block: "start" }));
     for (let index = 0; index < count; index += 1) {
       const file = selectedFiles[index];
+      outputs[index].status = "processing";
+      renderQueue();
       setState(`${index + 1}/${count}`, true);
-      setStatus(`Đang xử lý ${index + 1}/${count} · ${displayName(file)}`);
+      setStatus(mode === "clean"
+        ? `Đang làm sạch ${index + 1}/${count} · ${displayName(file)}`
+        : `Đang mở ảnh ${index + 1}/${count} · ${displayName(file)}`);
       try {
-        outputs.push({ file, url: await processFile(file), error: null });
+        const url = mode === "clean" ? await processFile(file) : await readAsDataUrl(file);
+        outputs[index].url = url;
+        outputs[index].status = "done";
       } catch (error) {
-        outputs.push({ file, url: null, error: error instanceof Error ? error.message : "Không thể xử lý" });
+        outputs[index].error = error instanceof Error ? error.message : "Không thể xử lý";
+        outputs[index].status = "error";
       }
+      renderQueue();
       renderBatchResults();
+      updateDownloadAll();
+      const readyCount = outputs.filter((output) => output.url).length;
+      const activeCount = outputs.filter((output) => output.status === "processing" || output.status === "queued").length;
+      resultCount.textContent = activeCount
+        ? `${readyCount}/${count} ảnh sẵn sàng · ${activeCount} đang xử lý`
+        : `${readyCount}/${count} ảnh sẵn sàng`;
+      if (outputs[index].url) showOutput(index, false);
     }
     const successCount = outputs.filter((output) => output.url).length;
     const failedCount = outputs.length - successCount;
     if (successCount) {
       resultSection.hidden = false;
       resultCount.textContent = `${successCount}/${count} ảnh đã sẵn sàng`;
-      showOutput(outputs.findIndex((output) => output.url));
+      resultSummaryLabel.textContent = mode === "clean" ? "CLEAN COMPLETE" : "TEXT READY";
+      resultSummaryDetail.textContent = mode === "clean"
+        ? "Đã làm sạch bởi Zig + ONNX Runtime"
+        : "Ảnh gốc được giữ nguyên để ghép text";
+      if (activeOutputIndex < 0) showOutput(outputs.findIndex((output) => output.url));
       setState("Hoàn tất", true);
-      setStatus(failedCount ? `Hoàn tất ${successCount} ảnh · ${failedCount} ảnh lỗi.` : `Hoàn tất · ${successCount} ảnh đã được clean.`);
+      setStatus(failedCount
+        ? `Hoàn tất ${successCount} ảnh · ${failedCount} ảnh lỗi.`
+        : (mode === "clean"
+          ? `Hoàn tất · ${successCount} ảnh đã được clean.`
+          : `Đã mở ${successCount} ảnh · sẵn sàng ghép text.`));
     } else {
       setState("Có lỗi");
       setStatus("Không có ảnh nào được xử lý thành công.", true);
     }
+    updateDownloadAll();
     processing = false;
     clearButton.disabled = false;
     button.disabled = selectedFiles.length === 0;
-    processLabel.textContent = `Làm sạch ${selectedFiles.length} ảnh`;
+    updateModeUI();
   });
 
+  cleanModeButton.addEventListener("click", () => setMode("clean"));
+  textModeButton.addEventListener("click", () => setMode("text"));
+  updateModeUI();
   resetEditor();
 })();
-
