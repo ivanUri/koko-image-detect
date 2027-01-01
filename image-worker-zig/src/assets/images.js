@@ -113,6 +113,33 @@
   let frame = { template: "none", x: null, y: null, width: null, height: null };
   let drag = null;
   let panDrag = null;
+  let placement = null;
+  const placementPreview = document.querySelector("#placement-preview");
+  const regionLayer = layer => layer.kind === "box" || layer.kind === "table";
+  const selectableLayer = layer => regionLayer(layer) || layer.kind === "dimension" || layer.text.trim();
+  const normal = angle => ({x:-Math.sin(angle*Math.PI/180),y:Math.cos(angle*Math.PI/180)});
+  const tableCells = layer => {
+    const total = layer.columnWeights.reduce((a,b)=>a+b,0);
+    const height = layer.boxHeight / layer.rows;
+    const cells = [];
+    for(let r=0;r<layer.rows;r++){
+      let left=-layer.boxWidth/2;
+      for(let c=0;c<layer.cols;c++){
+        const width=layer.boxWidth*layer.columnWeights[c]/total;
+        cells.push({index:r*layer.cols+c,x:left+width/2,y:-layer.boxHeight/2+(r+.5)*height,width,height});
+        left+=width;
+      }
+    }
+    return cells;
+  };
+  const resizeTable = (layer, rows, cols) => {
+    const cells=Array.from({length:rows*cols},(_,i)=>{
+      const r=Math.floor(i/cols),c=i%cols;
+      return r<layer.rows&&c<layer.cols ? layer.cells[r*layer.cols+c] : "";
+    });
+    layer.columnWeights=Array.from({length:cols},(_,i)=>layer.columnWeights[i]||1);
+    Object.assign(layer,{rows,cols,cells});
+  };
   let selectedIds = new Set();
   let layerClipboard = [];
   let batchEditing = false;
@@ -139,7 +166,17 @@
     const targets = selectedText().filter(layer => !layer.locked);
     if (!targets.length || batchEditing) return;
     rememberHistory();
-    targets.forEach(layer => { layer[key] = value; });
+    targets.forEach(layer => {
+      if (layer.kind === "dimension" && key === "dimOffset") {
+        const n=normal(layer.dimAngle), delta=value-layer.dimOffset;
+        layer.x+=n.x*delta; layer.y+=n.y*delta;
+      }
+      if (layer.kind === "dimension" && key === "dimFollow") layer.angle=value?layer.dimAngle:0;
+      if (layer.kind === "dimension" && key === "angle") layer.dimFollow=false;
+      if (["boxWidth","boxHeight","boxFit","verticalAlign"].includes(key) && !regionLayer(layer)) return;
+      if (["dimOffset","dimFollow","dimLine"].includes(key) && layer.kind !== "dimension") return;
+      layer[key] = value;
+    });
     renderComposition();
   };
 
@@ -410,11 +447,15 @@
   };
 
   const setComposerTool = (tool) => {
+    placement = null; placementPreview.hidden = true;
     composerTool = tool;
     if (tool === "erase") { selectLayer(null); renderLayerControls(); }
     const labels = {
       select: "Chọn lớp để di chuyển",
       text: "Click lên ảnh để thêm text",
+      box: "Kéo để tạo khung chữ · chữ tự co vừa khung",
+      dimension: "Kéo từ đầu đến cuối đường kích thước · Shift để bắt góc 45°",
+      table: "Kéo chọn vùng bảng có sẵn trên ảnh",
       frame: "Click lên ảnh để thêm khung",
       pan: "Kéo để di chuyển khung nhìn",
       erase: "Tô vùng cần xóa trên ảnh nền",
@@ -496,16 +537,32 @@
   };
   const layerLayout = (context, layer, width, height, index) => {
     const style = styleOf(layer);
-    const size = clamp(Number(layer.size) || 48, 6, 2000);
-    context.font = fontFor(style, size);
+    const maxSize = clamp(Number(layer.size) || 48, 6, 2000);
     const margin = Math.max(2, Math.round(Math.min(width, height) * .025));
-    const tracking = Math.max(-size * .3, Number(style.tracking) || 0);
-    const lineHeight = Math.max(1, size * clamp(Number(style.leading) || 1.2, .7, 4));
-    const lines = wrapText(context, layer.text, Math.max(size, width - margin * 2), tracking);
-    const lineWidths = lines.map(line => trackedWidth(context, line, tracking));
-    const padding = style.background ? Number(style.padding) || 0 : 0;
-    const blockHeight = Math.max(size, lines.length * lineHeight) + padding * 2;
-    const blockWidth = Math.max(size / 2, ...lineWidths) + padding * 2;
+    const fixed = regionLayer(layer);
+    const boxWidth = fixed ? Math.max(1,layer.boxWidth) : null, boxHeight = fixed ? Math.max(1,layer.boxHeight) : null;
+    const rawPadding = style.background ? Number(style.padding) || 0 : 0;
+    const padding = fixed ? Math.min(Math.max(0,rawPadding || 2),boxWidth/4,boxHeight/4) : rawPadding;
+    const measure = size => {
+      context.font = fontFor(style,size);
+      const tracking = Math.max(-size*.3,Number(style.tracking)||0);
+      const lineHeight = Math.max(1,size*clamp(Number(style.leading)||1.2,.7,4));
+      const lines=wrapText(context,layer.kind==="table"?"":layer.text,fixed?Math.max(1,boxWidth-padding*2):Math.max(size,width-margin*2),tracking);
+      const lineWidths=lines.map(line=>trackedWidth(context,line,tracking));
+      return {size,tracking,lineHeight,lines,lineWidths};
+    };
+    let m = measure(maxSize);
+    if(fixed && layer.kind !== "table" && layer.boxFit !== false){
+      const fits = v => v.lines.length*v.lineHeight<=boxHeight-padding*2 && Math.max(0,...v.lineWidths)<=boxWidth-padding*2;
+      if(!fits(m)){
+        let lo=1,hi=maxSize;
+        for(let i=0;i<12;i++){const mid=(lo+hi)/2;if(fits(measure(mid)))lo=mid;else hi=mid;}
+        m=measure(lo);
+      }
+    }
+    const {size,tracking,lineHeight,lines,lineWidths}=m;
+    const blockHeight = fixed ? boxHeight : Math.max(size,lines.length*lineHeight)+padding*2;
+    const blockWidth = fixed ? boxWidth : Math.max(size/2,...lineWidths)+padding*2;
     if (layer.x == null) layer.x = width / 2;
     if (layer.y == null) layer.y = clamp(height * .82 - index * lineHeight * 1.45, 0, height);
     return { size, style, tracking, lines, lineWidths, lineHeight, padding, blockWidth, blockHeight,
@@ -556,6 +613,17 @@
 
   const drawLayer = (context, layer, layout) => {
     const { size, style, tracking, lines, lineWidths, lineHeight, padding, blockWidth, blockHeight } = layout;
+    if(layer.kind === "dimension" && layer.dimLine){
+      const n=normal(layer.dimAngle), a=layer.dimAngle*Math.PI/180;
+      const cx=layer.x-n.x*layer.dimOffset,cy=layer.y-n.y*layer.dimOffset;
+      context.save();context.translate(cx,cy);context.rotate(a);
+      context.globalAlpha=clamp(Number(style.opacity)/100,0,1);
+      context.strokeStyle=layer.color;context.lineWidth=Math.max(1,size/16);
+      const half=layer.dimLength/2,tick=Math.max(3,size/5);
+      context.beginPath();context.moveTo(-half,0);context.lineTo(half,0);
+      for(const x of [-half,half]){context.moveTo(x,-tick);context.lineTo(x,tick);}
+      context.stroke();context.restore();
+    }
     context.save();
     context.translate(layer.x, layer.y);
     context.rotate((Number(style.angle) || 0) * Math.PI / 180);
@@ -564,6 +632,16 @@
       context.fillStyle = style.backgroundColor;
       context.fillRect(-blockWidth / 2, -blockHeight / 2, blockWidth, blockHeight);
     }
+    if(layer.kind === "table"){
+      for(const cell of tableCells(layer)){
+        if(!layer.cells[cell.index]?.trim())continue;
+        const child={...layer,kind:"box",text:layer.cells[cell.index],x:cell.x,y:cell.y,angle:0,
+          boxWidth:cell.width,boxHeight:cell.height,background:false,boxFit:layer.boxFit};
+        drawLayer(context,child,layerLayout(context,child,cell.width,cell.height,0));
+      }
+      context.restore();return;
+    }
+    if(regionLayer(layer)){context.beginPath();context.rect(-blockWidth/2,-blockHeight/2,blockWidth,blockHeight);context.clip();}
     context.font = fontFor(style, size);
     context.textAlign = "left";
     context.textBaseline = "middle";
@@ -579,7 +657,10 @@
     }
     lines.forEach((line, index) => {
       const lineWidth = lineWidths[index];
-      const y = -blockHeight / 2 + padding + lineHeight / 2 + lineHeight * index;
+      const contentHeight=lines.length*lineHeight;
+      const startY=regionLayer(layer)&&layer.verticalAlign!=="top" ?
+        (layer.verticalAlign==="bottom"?blockHeight/2-padding-contentHeight:-contentHeight/2) : -blockHeight/2+padding;
+      const y = startY + lineHeight / 2 + lineHeight * index;
       let x = style.align === "left" ? -blockWidth / 2 + padding : style.align === "right" ? blockWidth / 2 - padding - lineWidth : -lineWidth / 2;
       const start = x;
       const draw = value => {
@@ -605,8 +686,8 @@
     }
   };
   const renderSelection = () => {
-    if (composerTool === "erase") { selectionOutline.hidden = true; return; }
-    const layer = layers.find(item => item.id === selectedLayerId && item.visible !== false && item.text.trim());
+    if (["erase","box","dimension","table"].includes(composerTool)) { selectionOutline.hidden = true; return; }
+    const layer = layers.find(item => item.id === selectedLayerId && item.visible !== false && selectableLayer(item));
     if (!resultCanvas.width || !resultCanvas.height) { selectionOutline.hidden = true; return; }
     const bounds = selectedLayerId === "frame" ? frameLayout(resultCanvas.width, resultCanvas.height) : layer
       ? layerLayout(resultCanvas.getContext("2d"), layer, resultCanvas.width, resultCanvas.height, layers.indexOf(layer)) : null;
@@ -619,6 +700,17 @@
       transform: `rotate(${layer?.angle || 0}deg)`
     });
     selectionOutline.classList.toggle("transformable", Boolean(layer && !layer.locked && selectedText().length === 1));
+    let grid = selectionOutline.querySelector(".table-guide-grid");
+    if(layer?.kind==="table"){
+      if(!grid){grid=document.createElement("div");grid.className="table-guide-grid";selectionOutline.append(grid);}
+      grid.hidden=false;grid.replaceChildren();
+      for(const cell of tableCells(layer)){
+        const el=document.createElement("div");
+        Object.assign(el.style,{left:(cell.x-cell.width/2+layer.boxWidth/2)/layer.boxWidth*100+"%",
+          top:(cell.y-cell.height/2+layer.boxHeight/2)/layer.boxHeight*100+"%",width:cell.width/layer.boxWidth*100+"%",height:cell.height/layer.boxHeight*100+"%"});
+        grid.append(el);
+      }
+    }else if(grid)grid.hidden=true;
     selectionOutline.hidden = false;
   };
   const renderComposition = () => {
@@ -635,7 +727,7 @@
     context.drawImage(result, 0, 0, width, height);
     drawFrame(context, width, height);
     layers.forEach((layer, index) => {
-      if (layer.visible !== false && layer.text.trim()) drawLayer(context, layer, layerLayout(context, layer, width, height, index));
+      if (layer.visible !== false && (layer.text.trim() || layer.kind === "dimension" && layer.dimLine)) drawLayer(context, layer, layerLayout(context, layer, width, height, index));
     });
     layoutCanvas();
     renderSelection();
@@ -666,7 +758,7 @@
         frame = { ...editor.frame };
         drawFrame(context, canvas.width, canvas.height);
         editor.layers.forEach((layer, index) => {
-          if (layer.visible !== false && layer.text.trim()) {
+          if (layer.visible !== false && (layer.text.trim() || layer.kind === "dimension" && layer.dimLine)) {
             const copy = { ...layer };
             drawLayer(context, copy, layerLayout(context, copy, canvas.width, canvas.height, index));
           }
@@ -687,7 +779,7 @@
       const select = document.createElement("button");
       select.type = "button";
       select.className = "layer-select";
-      select.textContent = "T  " + (layer.text.trim() || `Dòng chữ ${index + 1}`);
+      select.textContent = layer.kind === "table" ? `▦  Bảng ${layer.rows} × ${layer.cols}` : (layer.kind === "dimension" ? "↔  " : layer.kind === "box" ? "▣  " : "T  ") + (layer.text.trim() || `Dòng chữ ${index + 1}`);
       select.title = layer.text || "Chọn lớp chữ";
       select.setAttribute("aria-pressed", String(selected));
       select.addEventListener("click", event => { selectLayer(layer.id, event.shiftKey); renderLayerControls(); renderSelection(); });
@@ -792,7 +884,43 @@
     for (const [label, action] of [["Nhân bản", duplicateSelected], ["↑ Lên", () => reorderSelected(1)], ["↓ Xuống", () => reorderSelected(-1)]]) {
       const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.addEventListener("click", action); actions.append(b);
     }
-    properties.append(heading, text, actions,
+    heading.textContent = selectedText().length>1 ? heading.textContent : ({box:"Khung chữ",dimension:"Chú thích kích thước",table:"Bảng thông số"}[layer.kind]||heading.textContent);
+    properties.append(heading);
+    if(layer.kind !== "table") properties.append(text);
+    if(selectedText().length===1 && regionLayer(layer)){
+      properties.append(grid(number("boxWidth","Rộng (px)",1,100000),number("boxHeight","Cao (px)",1,100000)),
+        grid(check("boxFit","Tự co chữ"),dropdown("verticalAlign","Căn dọc",[["top","Trên"],["center","Giữa"],["bottom","Dưới"]])));
+    }
+    if(selectedText().length===1 && layer.kind==="dimension"){
+      properties.append(number("dimOffset","Lệch khỏi đường (px)",-100000,100000),
+        grid(check("dimFollow","Xoay theo đường"),check("dimLine","Vẽ đường đo")));
+    }
+    if(selectedText().length===1 && layer.kind==="table"){
+      const count=(key,label,max)=>{
+        const input=document.createElement("input");input.type="number";input.min=1;input.max=max;input.value=layer[key];input.disabled=layer.locked;
+        input.addEventListener("change",()=>{
+          const count=clamp(Math.round(Number(input.value)||1),1,max);
+          rememberHistory();resizeTable(layer,key==="rows"?count:layer.rows,key==="cols"?count:layer.cols);rerenderEditor();
+        });return field(label,input);
+      };
+      properties.append(grid(count("rows","Số hàng",12),count("cols","Số cột",10)));
+      const widths=document.createElement("div");widths.className="table-widths";
+      layer.columnWeights.forEach((weight,i)=>{
+        const input=document.createElement("input");input.type="number";input.min=.1;input.max=100;input.step=.1;input.value=weight;input.disabled=layer.locked;
+        input.addEventListener("change",()=>{rememberHistory();layer.columnWeights[i]=clamp(Number(input.value)||1,.1,100);input.value=layer.columnWeights[i];renderComposition();});
+        widths.append(field("Cột "+(i+1),input));
+      });
+      const widthTitle=document.createElement("h3");widthTitle.textContent="Tỷ lệ rộng các cột";
+      const cells=document.createElement("div");cells.className="table-inputs";cells.style.gridTemplateColumns=`repeat(${layer.cols}, minmax(90px, 1fr))`;
+      layer.cells.forEach((value,i)=>{
+        const input=document.createElement("textarea");input.className="table-cell-input";input.rows=2;input.maxLength=1000;input.value=value;input.disabled=layer.locked;
+        input.placeholder=`${Math.floor(i/layer.cols)+1}:${i%layer.cols+1}`;
+        input.setAttribute("aria-label",`Hàng ${Math.floor(i/layer.cols)+1}, cột ${i%layer.cols+1}`);
+        input.addEventListener("input",()=>{rememberHistory();layer.cells[i]=input.value;renderComposition();});cells.append(input);
+      });
+      properties.append(widthTitle,widths,cells);
+    }
+    properties.append(actions,
       dropdown("font", "Font chữ", FONT_FAMILIES.map(name => [name, name])),
       grid(number("size","Cỡ chữ (px)",6,2000), color("color","Màu chữ")),
       grid(dropdown("weight","Độ đậm",[[400,"Thường"],[500,"Medium"],[600,"Semi-bold"],[700,"Bold"],[900,"Black"]],true),
@@ -839,6 +967,7 @@
   };
 
   const resetEditor = () => {
+    placement=null;placementPreview.hidden=true;
     layers = [createLayer()];
     selectLayer(layers[0].id);
     frame = { template: "none", x: null, y: null, width: null, height: null };
@@ -1018,7 +1147,7 @@
     const context = resultCanvas.getContext("2d");
     for (let index = layers.length - 1; index >= 0; index -= 1) {
       const layer = layers[index];
-      if (layer.visible === false || !layer.text.trim()) continue;
+      if (layer.visible === false || !selectableLayer(layer)) continue;
       const layout = layerLayout(context, layer, resultCanvas.width, resultCanvas.height, index);
       const local = localPoint(point, layer);
       if (local.x >= layout.left - 8 && local.x <= layout.right + 8 && local.y >= layout.top - 8 && local.y <= layout.bottom + 8) return { kind: "text", layer };
@@ -1036,7 +1165,7 @@
     const point = canvasPoint(event);
     const initial = localPoint(point, layer);
     drag = { kind: handle === "rotate" ? "rotate" : "resize", layer, start: point, initial, handle,
-      size: layer.size, angle: layer.angle || 0, center: {x:layer.x,y:layer.y},
+      boxWidth:layer.boxWidth,boxHeight:layer.boxHeight,size: layer.size, angle: layer.angle || 0, center: {x:layer.x,y:layer.y},
       tracking: layer.tracking ?? 0, strokeWidth: layer.strokeWidth ?? 2, padding: layer.padding ?? 8,
       shadowBlur: layer.shadowBlur ?? 4, shadowX: layer.shadowX ?? 0, shadowY: layer.shadowY ?? 2 };
     resultCanvas.setPointerCapture(event.pointerId);
@@ -1047,7 +1176,42 @@
     const closest = targets.reduce((best,target) => Math.abs(value-target) < Math.abs(value-best) ? target : best, Infinity);
     return Math.abs(value-closest) <= tolerance ? closest : value;
   };
+  const boundedPoint = p => ({x:clamp(p.x,0,resultCanvas.width),y:clamp(p.y,0,resultCanvas.height)});
+  const placementEnd = (start, point, straight) => {
+    point=boundedPoint(point);
+    if(!straight)return point;
+    const dx=point.x-start.x,dy=point.y-start.y,a=Math.round(Math.atan2(dy,dx)/(Math.PI/4))*Math.PI/4,l=Math.hypot(dx,dy);
+    const ux=Math.cos(a),uy=Math.sin(a);
+    const cap=Math.min(l,ux>1e-8?(resultCanvas.width-start.x)/ux:ux< -1e-8?-start.x/ux:Infinity,uy>1e-8?(resultCanvas.height-start.y)/uy:uy< -1e-8?-start.y/uy:Infinity);
+    return {x:start.x+ux*cap,y:start.y+uy*cap};
+  };
+  const createPlacedLayer = (tool,start,end) => {
+    const dx=end.x-start.x,dy=end.y-start.y,w=Math.abs(dx),h=Math.abs(dy);
+    const center={x:(start.x+end.x)/2,y:(start.y+end.y)/2};
+    const layer={...createLayer(),kind:tool,...center,size:Math.max(6,Math.round(Math.min(resultCanvas.width,resultCanvas.height)*.045)),color:"#111111",weight:400,shadow:false,strokeWidth:0};
+    if(tool==="dimension"){
+      if(Math.hypot(dx,dy)<5)return null;
+      let angle=Math.atan2(dy,dx)*180/Math.PI;
+      if(angle>90)angle-=180;if(angle<=-90)angle+=180;
+      const offset=-Math.max(10,layer.size*.8),n=normal(angle);
+      return {...layer,x:center.x+n.x*offset,y:center.y+n.y*offset,angle,dimAngle:angle,dimLength:Math.hypot(dx,dy),dimOffset:offset,dimFollow:true,dimLine:false};
+    }
+    if(w<5||h<5)return null;
+    Object.assign(layer,{boxWidth:w,boxHeight:h,boxFit:true,verticalAlign:"center"});
+    if(tool==="table")Object.assign(layer,{text:"Bảng",rows:4,cols:2,columnWeights:[1,1],cells:Array(8).fill(""),color:"#ffffff"});
+    return layer;
+  };
   const finishDrag = (event) => {
+    if(placement?.pointer===event.pointerId){
+      const current=placement;placement=null;placementPreview.hidden=true;
+      if(resultCanvas.hasPointerCapture(event.pointerId))resultCanvas.releasePointerCapture(event.pointerId);
+      if(event.type==="pointercancel")return;
+      const layer=createPlacedLayer(current.tool,current.start,placementEnd(current.start,canvasPoint(event),current.tool==="dimension"&&event.shiftKey));
+      if(!layer)return;
+      rememberHistory();layers.push(layer);selectLayer(layer.id);setComposerTool("select");rerenderEditor();
+      if(layer.kind==="table")properties.querySelector(".table-cell-input")?.focus();else openInlineText(layer);
+      return;
+    }
     if (brushPointer === event.pointerId) {
       brushPointer = null; lastBrushPoint = null;
       if (resultCanvas.hasPointerCapture(event.pointerId)) resultCanvas.releasePointerCapture(event.pointerId);
@@ -1248,6 +1412,11 @@
   resultCanvas.addEventListener("pointerdown", (event) => {
     if (batchEditing || !resultCanvas.width) return;
     const point = canvasPoint(event);
+    if (["box","dimension","table"].includes(composerTool)) {
+      if(event.button!==0 || placement || activeOutputIndex<0)return;
+      placement={tool:composerTool,start:boundedPoint(point),pointer:event.pointerId};
+      resultCanvas.setPointerCapture(event.pointerId);event.preventDefault();return;
+    }
     if (composerTool === "erase") {
       if (processing || !result.complete || !result.naturalWidth || brushPointer !== null || event.button !== 0) return;
       if (resultCanvas.width * resultCanvas.height > 32*1024*1024) { eraserMessage.textContent = "Ảnh quá lớn để tẩy trực tiếp (giới hạn 32 MP)."; return; }
@@ -1310,6 +1479,17 @@
   });
 
   resultCanvas.addEventListener("pointermove", (event) => {
+    if(placement?.pointer===event.pointerId){
+      const {start,tool}=placement,end=placementEnd(start,canvasPoint(event),tool==="dimension"&&event.shiftKey);
+      const dx=end.x-start.x,dy=end.y-start.y, w=resultCanvas.width,h=resultCanvas.height;
+      placementPreview.hidden=false;placementPreview.classList.toggle("dimension-preview",tool==="dimension");
+      if(tool==="dimension"){
+        // Display-space angle/length (canvas is scaled uniformly).
+        const rect=resultCanvas.getBoundingClientRect(),sx=rect.width/w,sy=rect.height/h;
+        Object.assign(placementPreview.style,{left:start.x/w*100+"%",top:start.y/h*100+"%",width:Math.hypot(dx*sx,dy*sy)+"px",height:"0px",transform:`rotate(${Math.atan2(dy*sy,dx*sx)}rad)`});
+      }else Object.assign(placementPreview.style,{left:Math.min(start.x,end.x)/w*100+"%",top:Math.min(start.y,end.y)/h*100+"%",width:Math.abs(dx)/w*100+"%",height:Math.abs(dy)/h*100+"%",transform:"none"});
+      event.preventDefault();return;
+    }
     if (composerTool === "erase") {
       const point = canvasPoint(event); positionEraserCursor(point);
       if (brushPointer === event.pointerId && !batchEditing) { paintEraser(lastBrushPoint, point); lastBrushPoint = point; event.preventDefault(); }
@@ -1328,7 +1508,7 @@
       const dx = point.x - drag.start.x, dy = point.y - drag.start.y;
       const anchor = drag.group.find(item => item.item === drag.layer);
       const tolerance = w / Math.max(1, resultCanvas.getBoundingClientRect().width) * 7;
-      const others = layers.filter(item => !drag.group.some(member => member.item === item) && item.visible !== false && item.text.trim());
+      const others = layers.filter(item => !drag.group.some(member => member.item === item) && item.visible !== false && selectableLayer(item));
       const xs = [0,w/2,w,...others.map(item=>item.x).filter(Number.isFinite)];
       const ys = [0,h/2,h,...others.map(item=>item.y).filter(Number.isFinite)];
       const sx = event.altKey ? dx : snap(anchor.x + dx,xs,tolerance) - anchor.x;
@@ -1343,9 +1523,15 @@
       let degrees = drag.angle + (angle(point)-angle(drag.start))*180/Math.PI;
       if (event.shiftKey) degrees = Math.round(degrees/15)*15;
       drag.layer.angle = ((degrees+540)%360)-180;
+      if(drag.layer.kind==="dimension")drag.layer.dimFollow=false;
     } else if (drag.kind === "resize") {
       const local = localPoint(point, drag.layer);
       const horizontal = /e|w/.test(drag.handle), vertical = /n|s/.test(drag.handle);
+      if(regionLayer(drag.layer)){
+        if(horizontal)drag.layer.boxWidth=clamp(drag.boxWidth+2*(local.x-drag.initial.x)*(drag.handle.includes("e")?1:-1),1,100000);
+        if(vertical)drag.layer.boxHeight=clamp(drag.boxHeight+2*(local.y-drag.initial.y)*(drag.handle.includes("s")?1:-1),1,100000);
+        renderComposition();event.preventDefault();return;
+      }
       const dist = p => Math.hypot(horizontal?p.x-drag.center.x:0,vertical?p.y-drag.center.y:0);
       const ratio = clamp(dist(local)/Math.max(1,dist(drag.initial)),6/drag.size,2000/drag.size);
       drag.layer.size = Math.round(drag.size * ratio);
@@ -1359,17 +1545,23 @@
   });
   resultCanvas.addEventListener("pointerup", finishDrag);
   resultCanvas.addEventListener("pointercancel", finishDrag);
-  resultCanvas.addEventListener("lostpointercapture", () => { drag = null; panDrag = null; brushPointer = null; lastBrushPoint = null; clearGuides(); resultCanvas.classList.remove("is-dragging"); });
+  resultCanvas.addEventListener("lostpointercapture", () => { placement=null; placementPreview.hidden=true; drag = null; panDrag = null; brushPointer = null; lastBrushPoint = null; clearGuides(); resultCanvas.classList.remove("is-dragging"); });
   resultCanvas.addEventListener("pointerleave", () => { eraserCursor.hidden = true; });
   resultCanvas.addEventListener("dblclick", event => {
-    if (composerTool === "erase") return;
+    if (composerTool !== "select") return;
     const hit = findTarget(canvasPoint(event));
     if (hit?.kind !== "text" || hit.layer.locked) return;
     selectLayer(hit.layer.id);
     rerenderEditor();
-    const input = properties.querySelector(".layer-input");
-    if (!input) return;
-    const layer = hit.layer;
+    if(hit.layer.kind==="table"){
+      const point=localPoint(canvasPoint(event),hit.layer),x=point.x-hit.layer.x,y=point.y-hit.layer.y;
+      const cell=tableCells(hit.layer).find(c=>Math.abs(x-c.x)<=c.width/2&&Math.abs(y-c.y)<=c.height/2);
+      if(cell)properties.querySelectorAll(".table-cell-input")[cell.index]?.focus();
+      return;
+    }
+    openInlineText(hit.layer);
+  });
+  const openInlineText = layer => {
     inlineText.value = layer.text;
     inlineText.hidden = false;
     inlineText.style.left = clamp(layer.x / resultCanvas.width * 100, 15, 85) + "%";
@@ -1384,7 +1576,7 @@
       inlineText.hidden = true;
       if (!cancelled && layer.text !== inlineText.value) { rememberHistory(); layer.text = inlineText.value.slice(0,4000); rerenderEditor(); }
     };
-  });
+  };
   document.addEventListener("keydown", event => {
     if (activeOutputIndex < 0 || batchEditing || event.target?.closest?.("input,textarea,select,[contenteditable]")) return;
     const command = event.ctrlKey || event.metaKey;
@@ -1398,7 +1590,7 @@
     else if (command && key === "d") { event.preventDefault(); duplicateSelected(); }
     else if (command && key === "a") { event.preventDefault(); selectedIds = new Set(layers.map(item => item.id)); selectedLayerId = layers.at(-1)?.id || null; rerenderEditor(); }
     else if (key === "delete" || key === "backspace") { event.preventDefault(); deleteSelected(); }
-    else if (key === "escape") { selectLayer(null); rerenderEditor(); }
+    else if (key === "escape") { setComposerTool("select"); selectLayer(null); rerenderEditor(); }
     else if (["arrowleft","arrowright","arrowup","arrowdown"].includes(key) && selectedText().some(item => !item.locked)) {
       event.preventDefault(); rememberHistory();
       const step = event.shiftKey ? 10 : 1;
@@ -1451,6 +1643,22 @@
     if (FONT_FAMILIES.includes(value.font)) layer.font = value.font;
     if ([400,500,600,700,900].includes(value.weight)) layer.weight = value.weight;
     if (["left","center","right"].includes(value.align)) layer.align = value.align;
+    if(["box","table","dimension"].includes(value.kind)){
+      layer.kind=value.kind;
+      if(regionLayer(layer)){
+        layer.boxWidth=finite(value.boxWidth,100,1,100000);layer.boxHeight=finite(value.boxHeight,40,1,100000);
+        layer.boxFit=value.boxFit!==false;layer.verticalAlign=["top","center","bottom"].includes(value.verticalAlign)?value.verticalAlign:"center";
+      }
+      if(layer.kind==="table"){
+        layer.text="Bảng";layer.rows=Math.round(finite(value.rows,4,1,12));layer.cols=Math.round(finite(value.cols,2,1,10));
+        layer.columnWeights=Array.from({length:layer.cols},(_,i)=>finite(value.columnWeights?.[i],1,.1,100));
+        layer.cells=Array.from({length:layer.rows*layer.cols},(_,i)=>typeof value.cells?.[i]==="string"?value.cells[i].slice(0,1000):"");
+      }
+      if(layer.kind==="dimension"){
+        layer.dimAngle=finite(value.dimAngle,0,-180,180);layer.dimLength=finite(value.dimLength,100,1,100000);
+        layer.dimOffset=finite(value.dimOffset,-20,-100000,100000);layer.dimFollow=value.dimFollow!==false;layer.dimLine=value.dimLine===true;
+      }
+    }
     return layer;
   };
   const cleanFrame = value => {
@@ -1477,6 +1685,16 @@
       if (layer.x != null) layer.x *= sx;
       if (layer.y != null) layer.y *= sy;
       layer.size = clamp(layer.size * scale,6,2000);
+      if(regionLayer(layer)){layer.boxWidth*=sx;layer.boxHeight*=sy;}
+      if(layer.kind==="dimension"){
+        const a=layer.dimAngle*Math.PI/180,n=normal(layer.dimAngle);
+        const vx=Math.cos(a)*sx,vy=Math.sin(a)*sy,newAngle=Math.atan2(vy,vx)*180/Math.PI,newNormal=normal(newAngle);
+        const cx=(layer.x??width/2)-n.x*layer.dimOffset*sx,cy=(layer.y??height/2)-n.y*layer.dimOffset*sy;
+        layer.dimLength*=Math.hypot(vx,vy);
+        layer.dimOffset*=n.x*sx*newNormal.x+n.y*sy*newNormal.y;
+        layer.dimAngle=newAngle;layer.x=cx+newNormal.x*layer.dimOffset;layer.y=cy+newNormal.y*layer.dimOffset;
+        if(layer.dimFollow)layer.angle=newAngle;
+      }
       for (const key of ["tracking","strokeWidth","shadowBlur","shadowX","shadowY","padding"]) layer[key] *= scale;
     });
     if (t.frame.x != null) t.frame.x *= sx;
@@ -1559,11 +1777,11 @@
     for (const output of readyOutputs()) {
       const editor = output.editor;
       if (!editor) continue;
-      const matches = editor.layers.filter(layer => !layer.locked && layer.text.includes(from));
+      const matches = editor.layers.filter(layer => !layer.locked && (layer.kind==="table"?layer.cells.some(cell=>cell.includes(from)):layer.text.includes(from)));
       if (!matches.length) continue;
       editor.history = [...(editor.history || []),JSON.stringify({layers:editor.layers,frame:editor.frame,raster:rasterId(output)})].slice(-100);
       editor.redoHistory = [];
-      matches.forEach(layer => { layer.text = layer.text.split(from).join(to).slice(0,4000); count++; });
+      matches.forEach(layer => { if(layer.kind==="table")layer.cells=layer.cells.map(cell=>cell.split(from).join(to).slice(0,1000));else layer.text = layer.text.split(from).join(to).slice(0,4000); count++; });
     }
     const active = outputs[activeOutputIndex]?.editor;
     if (active) { history = active.history; redoHistory = active.redoHistory; installEditor(active); }
@@ -1926,5 +2144,6 @@
   refreshTemplates();
   syncWorkspace();
 })();
+
 
 

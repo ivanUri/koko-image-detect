@@ -2,8 +2,8 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const path = require('node:path');
 // No browser or npm dependency is needed for the model/DOM wiring tests.
 function createCanvas(width,height) {
-  const context={font:"",measureText:value=>({width:Array.from(value).length*8})};
-  for(const name of ["save","restore","translate","rotate","clearRect","drawImage","fillRect","strokeText","fillText","beginPath","roundRect","rect","setLineDash","fill","stroke"])context[name]=()=>{};
+  const context={font:"",measureText(value){return {width:Array.from(value).length*(Number(this.font.match(/([\d.]+)px/)?.[1])||16)*.5}}};
+  for(const name of ["save","restore","translate","rotate","clearRect","drawImage","fillRect","strokeText","fillText","beginPath","roundRect","rect","setLineDash","fill","stroke","clip","moveTo","lineTo"])context[name]=()=>{};
   return {width,height,getContext:()=>context,toDataURL:()=>"data:image/png;base64,AA=="};
 }
 class Node {
@@ -13,7 +13,7 @@ const nodes=new Map();
 const document={addEventListener(){},body:new Node(),querySelector(s){if(!nodes.has(s))nodes.set(s,new Node());return nodes.get(s)},querySelectorAll(){return []},createElement(){return new Node()}};
 const store=new Map(); const localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)};
 const context={localStorage,document,console,crypto:require('node:crypto').webcrypto,TextEncoder,Uint8Array,DataView,Blob,atob,URL,Image:Node,window:{matchMedia:()=>({matches:false}),confirm:()=>true},setTimeout,clearTimeout};
-let source=fs.readFileSync(process.env.KOKOW_TEST_JS || path.join(__dirname,'../src/assets/images.js'),'utf8').replace(/\}\)\(\);\s*$/, 'globalThis.test={setOutputs(v){outputs=v},getOutputs(){return outputs},showOutput,saveActiveEditor,exportOutput,getLayers(){return layers},getFrame(){return frame},setFrame(v){frame=v},undo,redo,rememberHistory,writeZip,crc32,setProgress,createLayer,selectLayer,duplicateSelected,deleteSelected,reorderSelected,scaleTemplate,currentTemplate,applyAll,editSelected,layerLayout,drawLayer,findTarget,cleanLayer,validateTemplate,replaceBatch,openProject,boundaryStats,fastInpaint,chooseEraserMode,compositeErased,commitRaster};})();');
+let source=fs.readFileSync(process.env.KOKOW_TEST_JS || path.join(__dirname,'../src/assets/images.js'),'utf8').replace(/\}\)\(\);\s*$/, 'globalThis.test={setOutputs(v){outputs=v},getOutputs(){return outputs},showOutput,saveActiveEditor,exportOutput,getLayers(){return layers},getFrame(){return frame},setFrame(v){frame=v},undo,redo,rememberHistory,writeZip,crc32,setProgress,createLayer,selectLayer,duplicateSelected,deleteSelected,reorderSelected,scaleTemplate,currentTemplate,applyAll,editSelected,layerLayout,drawLayer,findTarget,cleanLayer,validateTemplate,replaceBatch,openProject,boundaryStats,fastInpaint,chooseEraserMode,compositeErased,commitRaster,createPlacedLayer,tableCells,resizeTable,setComposerTool};})();');
 vm.createContext(context);vm.runInContext(source,context);
 const t=context.test;
 (async()=>{
@@ -72,8 +72,47 @@ const t=context.test;
  const project={version:1,kind:'kokow-image-studio',mode:'text',images:[{name:'import.png',url,editor:{layers:[{text:'imported',font:'Georgia',angle:30}],frame:{template:'none'}}}]};
  await t.openProject({name:'project.json',size:100,text:async()=>JSON.stringify(project)});
  assert.equal(t.getOutputs().length,1);assert.equal(t.getLayers()[0].text,'imported');assert.equal(t.getLayers()[0].angle,30);
+ // P0: geometry, fitting and rendering use original image coordinates.
+ const ctx=createCanvas(800,800).getContext('2d');
+ const box=t.createPlacedLayer('box',{x:10,y:20},{x:110,y:55});
+ box.text='Thông số sản phẩm dài nhiều dòng';box.size=40;
+ const fit=t.layerLayout(ctx,box,800,800,0);
+ assert.equal(fit.blockWidth,100);assert.equal(fit.blockHeight,35);
+ assert.ok(fit.size<40);assert.ok(fit.lines.length*fit.lineHeight<=35-fit.padding*2);
+ assert.ok(Math.max(...fit.lineWidths)<=100-fit.padding*2);
+ assert.equal(t.createPlacedLayer('box',{x:0,y:0},{x:2,y:20}),null);
+ t.drawLayer(ctx,box,fit);
+ const dim=t.createPlacedLayer('dimension',{x:30,y:20},{x:30,y:100});
+ assert.equal(dim.dimAngle,90);assert.equal(dim.dimLength,80);assert.equal(dim.dimLine,false);
+ assert.ok(dim.x>30);assert.equal(dim.y,60);
+ const diagonal=t.createPlacedLayer('dimension',{x:10,y:10},{x:40,y:50});
+ assert.equal(diagonal.dimLength,50);assert.ok(Math.abs(diagonal.dimAngle-53.130102354)<.001);
+ dim.text='32 mm';let strokes=0;ctx.stroke=()=>strokes++;
+ t.drawLayer(ctx,dim,t.layerLayout(ctx,dim,800,800,0));assert.equal(strokes,0);
+ dim.dimLine=true;t.drawLayer(ctx,dim,t.layerLayout(ctx,dim,800,800,0));assert.equal(strokes,1);
+ const table=t.createPlacedLayer('table',{x:10,y:10},{x:110,y:90});table.cells[0]='Mã';table.cells[1]='8805';
+ t.resizeTable(table,3,3);assert.equal(table.cells[0],'Mã');assert.equal(table.cells[1],'8805');assert.equal(table.cells[2],'');
+ table.columnWeights=[1,2,1];const cells=t.tableCells(table);
+ assert.equal(cells[0].width,25);assert.equal(cells[1].width,50);
+ assert.equal(cells.reduce((sum,cell)=>sum+cell.width*cell.height,0).toFixed(4),'8000.0000');
+ const labels=[];ctx.fillText=value=>labels.push(value);
+ t.drawLayer(ctx,table,t.layerLayout(ctx,table,800,800,0));
+ assert.ok(labels.includes('Mã'));assert.ok(labels.includes('8805'));assert.ok(!labels.includes('Bảng'));
+ const rich=t.scaleTemplate({version:1,width:120,height:120,layers:[box,dim,table],frame:{template:'none'}},240,240);
+ assert.equal(rich.layers[0].boxWidth,200);assert.equal(rich.layers[1].dimLength,160);assert.equal(rich.layers[2].cells[1],'8805');
+ assert.equal(t.cleanLayer({...table,rows:999,cols:999}).cells.length,120);
+ t.getLayers().push(box,dim,table);t.selectLayer(dim.id);const oldX=dim.x;
+ t.editSelected('dimOffset',dim.dimOffset-5);assert.equal(dim.x,oldX+5);
+ t.undo();assert.equal(t.getLayers().find(l=>l.id===dim.id).x,oldX);
+ t.redo();assert.equal(t.getLayers().find(l=>l.id===dim.id).x,oldX+5);
+ t.saveActiveEditor();assert.ok((await t.exportOutput(t.getOutputs()[0])).startsWith('data:image/png;base64,'));
+ const p0Project={...project,images:[{name:'p0.png',url,editor:{layers:[box,dim,table],frame:{template:'none'}}}]};
+ await t.openProject({name:'p0.json',size:100,text:async()=>JSON.stringify(p0Project)});
+ assert.equal(t.getLayers()[2].kind,'table');assert.equal(t.getLayers()[2].cells[1],'8805');
+ console.log('PASS: P0 box fit/wrap, dimension anchors and optional line, weighted table / cells, scaling, undo/redo and project import/export');
  const previous=t.getOutputs();await t.openProject({name:'invalid.json',size:100,text:async()=>JSON.stringify({...project,images:[{name:'x',url:'https://example.invalid/image.png'}]})});
  assert.equal(t.getOutputs(),previous);
  console.log('PASS: gradient fill, mask/alpha preservation, auto mode, raster undo/redo; typography, copy/delete, undo/redo, proportional templates, batch apply/replace, project validation/open, PNG path, ZIP structure, progress');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
 
