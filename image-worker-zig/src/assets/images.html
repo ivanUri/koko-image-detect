@@ -96,58 +96,98 @@
       </div>
     </section>
 
-    <section class="result-section" id="result-section" hidden aria-labelledby="result-title">
-      <div class="section-heading result-heading">
-        <div>
-          <p class="eyebrow">OUTPUT</p>
-          <h2 id="result-title">Kết quả xử lý</h2>
-        </div>
-        <p class="section-note" id="result-count">Sẵn sàng để tải xuống</p>
-      </div>
-      <div class="result-card">
-        <div class="result-media">
-          <div class="result-media-placeholder" id="active-result-placeholder"><span class="large-spinner"></span><strong>Đang chờ ảnh đầu tiên</strong><small>Kết quả sẽ xuất hiện ngay khi xử lý xong từng ảnh</small></div>
-          <div class="active-result-name" id="active-result-name"></div><img id="result" alt="Ảnh đã xóa chữ" hidden><canvas id="result-canvas" role="img" aria-label="Ảnh đã clean và chèn text"></canvas>
-        </div>
-        <div class="text-editor" id="text-editor" hidden>
-          <div class="text-editor-heading">
-            <div>
-              <span class="step-number">03</span>
-              <h3>Thiết kế text trên ảnh</h3>
+    <section class="result-section" id="result-section" hidden aria-labelledby="editor-page-title">
+      <div class="editor-shell" id="editor-shell">
+        <header class="editor-topbar">
+          <div class="editor-brand"><span class="editor-brand-mark">◌</span><strong>KokoW</strong></div>
+          <nav class="editor-menu" aria-label="Menu editor"><button type="button">File</button><button type="button">Edit</button><button type="button">View</button><button type="button">Help</button></nav>
+          <div class="editor-document-title"><strong id="editor-project-title">Local composition</strong><span>/</span><span id="editor-page-title">Page 1</span></div>
+          <div class="editor-mode-toggle"><button type="button">▣ Read</button><button class="active" type="button">✎ Edit</button></div>
+          <div class="editor-window-controls" aria-hidden="true"><span>−</span><span>□</span><span>×</span></div>
+        </header>
+        <div class="editor-body">
+          <aside class="page-rail" aria-label="Danh sách trang">
+            <div class="page-rail-heading"><strong>Pages</strong><span id="page-count">0</span></div>
+            <div class="batch-results" id="batch-results"></div>
+          </aside>
+          <main class="editor-main">
+            <div class="editor-runbar">
+              <div class="editor-local-pill"><span>◉</span><span>Local compositor</span><small>Không thêm model</small></div>
+              <button id="editor-run-button" class="editor-run-button" type="button">▷ Preview</button>
+              <p class="editor-result-count" id="result-count">Sẵn sàng để tải xuống</p>
             </div>
-            <span>Kéo trực tiếp trên ảnh</span>
+            <div class="result-card">
+              <div class="composer-command-bar" id="composer-command-bar">
+          <div class="composer-command-group">
+            <span class="composer-kicker">COMPOSER</span>
+            <button id="undo-button" class="composer-command" type="button" title="Hoàn tác">↶</button>
+            <button id="redo-button" class="composer-command" type="button" title="Làm lại">↷</button>
+            <span class="composer-divider" aria-hidden="true"></span>
+            <span id="composer-tool-label" class="composer-tool-label">Chọn lớp để di chuyển</span>
           </div>
-          <div class="text-layers" id="text-layers"></div>
-          <div class="editor-actions">
-            <button id="add-line-button" class="secondary-action" type="button">+ Thêm dòng text</button>
-            <label class="text-field frame-field" for="frame-template">
-              <span>Nền / khung mẫu</span>
-              <select id="frame-template">
-                <option value="none">Không dùng</option>
-                <option value="light-card">Nền trắng mềm</option>
-                <option value="dark-card">Nền tối mềm</option>
-                <option value="banner">Banner ngang</option>
-                <option value="outline">Khung viền tối giản</option>
-                <option value="accent">Khung accent</option>
-              </select>
-            </label>
+          <div class="composer-view-controls" aria-label="Điều khiển khung nhìn">
+            <button id="zoom-out-button" class="composer-command" type="button" title="Thu nhỏ">−</button>
+            <span id="zoom-value" class="zoom-value">100%</span>
+            <button id="zoom-in-button" class="composer-command" type="button" title="Phóng to">+</button>
+            <button id="fit-button" class="composer-fit" type="button">Vừa khung</button>
           </div>
-          <p class="text-hint">Kéo từng dòng text hoặc mẫu nền/khung trực tiếp trên ảnh để đặt đúng vị trí.</p>
         </div>
-        <div class="result-actions" id="result-actions" hidden>
-          <div class="result-summary">
-            <span class="result-dot" aria-hidden="true"></span>
-            <div><strong id="result-summary-label">PROCESS COMPLETE</strong><small id="result-summary-detail">Đã xử lý bởi Zig + ONNX Runtime</small></div>
+              </div>
+              <div class="composer-layout">
+          <aside class="composer-tool-rail" aria-label="Công cụ ghép ảnh">
+            <button class="composer-tool active" type="button" data-composer-tool="select" title="Chọn và di chuyển">↖</button>
+            <button class="composer-tool" type="button" data-composer-tool="text" title="Thêm text">T</button>
+            <button class="composer-tool" type="button" data-composer-tool="frame" title="Thêm khung">□</button>
+            <span class="composer-rail-divider" aria-hidden="true"></span>
+            <button class="composer-tool" type="button" data-composer-tool="pan" title="Kéo khung nhìn">✥</button>
+          </aside>
+          <div class="result-media">
+            <div class="result-media-placeholder" id="active-result-placeholder"><span class="large-spinner"></span><strong>Đang chờ ảnh đầu tiên</strong><small>Kết quả sẽ xuất hiện ngay khi xử lý xong từng ảnh</small></div>
+            <div class="active-result-name" id="active-result-name"></div><img id="result" alt="Ảnh đã xóa chữ" hidden><canvas id="result-canvas" role="img" aria-label="Ảnh đã clean và chèn text"></canvas>
+            <div class="composer-canvas-hint" id="composer-canvas-hint">Chọn Text rồi click lên ảnh để thêm một lớp chữ</div>
           </div>
-          <a id="download" class="action" download="kokow-localized.png">Tải ảnh PNG <span class="action-arrow" aria-hidden="true">↓</span></a>
+              </div>
+              <div class="result-actions" id="result-actions" hidden>
+                <div class="result-summary">
+                  <span class="result-dot" aria-hidden="true"></span>
+                  <div><strong id="result-summary-label">PROCESS COMPLETE</strong><small id="result-summary-detail">Đã xử lý bởi Zig + ONNX Runtime</small></div>
+                </div>
+                <a id="download" class="action" download="kokow-localized.png">Tải ảnh PNG <span class="action-arrow" aria-hidden="true">↓</span></a>
+              </div>
+            </div>
+            <div class="editor-status-bar"><span id="editor-status-label">Canvas ready</span><div class="editor-status-zoom"><span>−</span><span id="editor-status-zoom">100%</span><span>＋</span></div><span id="editor-image-size">—</span></div>
+          </main>
+          <aside class="editor-sidebar" aria-label="Panels">
+            <div class="editor-sidebar-tabs"><button class="active" type="button">▱ Layers</button><button type="button">▤ Story</button><button class="muted" type="button">▣ Agent</button></div>
+            <div class="editor-sidebar-heading"><div><strong>Layers</strong><small id="editor-layer-subtitle">Text & frames</small></div><button id="download-all" class="batch-download-all" type="button" disabled>Tải bộ ZIP</button></div>
+            <div class="text-editor" id="text-editor" hidden>
+            <div class="text-editor-heading">
+              <div>
+                <span class="step-number">03</span>
+                <h3>Layers & typography</h3>
+              </div>
+              <span id="layer-count">0 lớp</span>
+            </div>
+            <div class="inspector-label">LAYERS</div>
+            <div class="text-layers" id="text-layers"></div>
+            <div class="editor-actions">
+              <button id="add-line-button" class="secondary-action" type="button">+ Thêm text</button>
+              <label class="text-field frame-field" for="frame-template">
+                <span>Nền / khung mẫu</span>
+                <select id="frame-template">
+                  <option value="none">Không dùng</option>
+                  <option value="light-card">Nền trắng mềm</option>
+                  <option value="dark-card">Nền tối mềm</option>
+                  <option value="banner">Banner ngang</option>
+                  <option value="outline">Khung viền tối giản</option>
+                  <option value="accent">Khung accent</option>
+                </select>
+              </label>
+            </div>
+            <p class="text-hint">Kéo lớp trực tiếp trên canvas. Chọn Text để đặt thêm chữ hoặc chọn Khung để tạo nền.</p>
+            </div>
+          </aside>
         </div>
-      </div>
-      <div class="batch-results-shell">
-        <div class="batch-results-heading">
-          <div><h3>Danh sách ảnh</h3><span>Chọn ảnh để chỉnh text/khung</span></div>
-          <button id="download-all" class="batch-download-all" type="button" disabled>Tải toàn bộ (.zip)</button>
-        </div>
-        <div class="batch-results" id="batch-results"></div>
       </div>
     </section>
   </main>
